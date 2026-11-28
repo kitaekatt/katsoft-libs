@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "directory": "packages/llm-kit-passes/test",
+  "decision": "none",
+  "source_sha": "907a19d58d9a1bd53c138d85aca4d312d6dbb3fe",
+  "input_sha256": "dde248a2d45eaa9d1564b088331b4257741d1e0492bc51dd2cc89a89f3484d5e",
+  "input_shape_sha256": "fff6369b89455940ad6fb1868b3b5abf37e2d5cd69f2638568d534913644b7c7",
+  "dirty": false,
+  "identity": "",
+  "instructions": "",
+  "references": []
+}
