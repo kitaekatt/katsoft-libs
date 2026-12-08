@@ -34,6 +34,8 @@
     {"name": "llm_kit.registry.model_overrides.ModelOverride", "status": "public"},
     {"name": "llm_kit.registry.model_overrides.ModelOverrides", "status": "public"},
     {"name": "llm_kit.registry.model_overrides.load_model_overrides", "status": "public"},
+    {"name": "llm_kit.registry.cost.FIRST_PARTY_ANTHROPIC_BASE_URL", "status": "public"},
+    {"name": "llm_kit.registry.cost.billing_diverting_hits", "status": "public"},
     {"name": "llm_kit.registry.user_paths.ENV_MODEL_OVERRIDES_FILE", "status": "public"},
     {"name": "llm_kit.registry.user_paths.MODEL_OVERRIDES_FILENAME", "status": "public"},
     {"name": "llm_kit.registry.user_paths.model_overrides_file", "status": "public"},

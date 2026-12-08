@@ -62,7 +62,7 @@ COST_CLASSES = (LOCAL, SUBSCRIPTION, METERED)
 # Billing-diverting environment variables: any of these set and non-empty routes
 # Claude billing away from the subscription session pool, except
 # ANTHROPIC_BASE_URL set to the first-party https://api.anthropic.com (the rule is
-# llm_kit.adapters.claude_env._billing_diverting_hits). Must equal
+# billing_diverting_hits below). Must equal
 # ``llm_kit.pipeline.execution.drivers.claude_bg.BILLING_DIVERTING_VARS``.
 BILLING_DIVERTING_VARS = (
     "ANTHROPIC_API_KEY",
@@ -74,6 +74,46 @@ BILLING_DIVERTING_VARS = (
     "AWS_BEARER_TOKEN_BEDROCK",
     "ANTHROPIC_VERTEX_PROJECT_ID",
 )
+
+
+FIRST_PARTY_ANTHROPIC_BASE_URL = "https://api.anthropic.com"
+
+
+def billing_diverting_hits(env: Mapping[str, str]) -> list[str]:
+    """Return the names in ``env`` that divert Claude billing from the subscription pool.
+
+    This is the one rule for the Claude sign-in probe
+    (``llm_kit.adapters.harness_auth.claude_auth``), the ``--bg`` driver's
+    preflight and any caller that judges a session environment.
+
+    Args:
+        env: The environment to judge, for example ``os.environ``.
+
+    Returns:
+        The names of :data:`BILLING_DIVERTING_VARS` whose value is non-empty, in
+        that order (exact-name lookup, never a substring scan). One exception:
+        ``ANTHROPIC_BASE_URL`` equal to :data:`FIRST_PARTY_ANTHROPIC_BASE_URL`,
+        with or without one trailing slash, in any letter case, does not count.
+        Any other value (another scheme, host, port, path or user part) is a
+        proxy and counts. An empty list means no name diverts billing.
+
+    Raises:
+        Nothing.
+    """
+    hits = []
+    for name in BILLING_DIVERTING_VARS:
+        value = env.get(name)
+        if not value:
+            continue
+        if name == "ANTHROPIC_BASE_URL" and _is_first_party_base_url(value):
+            continue
+        hits.append(name)
+    return hits
+
+
+def _is_first_party_base_url(value: str) -> bool:
+    url = value.lower()
+    return url in (FIRST_PARTY_ANTHROPIC_BASE_URL, FIRST_PARTY_ANTHROPIC_BASE_URL + "/")
 
 
 @dataclass(frozen=True)

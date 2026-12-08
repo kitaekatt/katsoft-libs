@@ -6,7 +6,7 @@ callers treat as spend). Reasons name fields and variables, never secret values.
 
 * ``claude_auth``: any diverting variable set and non-empty -> METERED naming the
   variable (``ANTHROPIC_BASE_URL`` set to the first-party ``https://api.anthropic.com``
-  does not divert: :func:`llm_kit.adapters.claude_env._billing_diverting_hits`); otherwise ``claude auth status`` JSON: ``authMethod == "claude.ai"``
+  does not divert: :func:`llm_kit.registry.cost.billing_diverting_hits`); otherwise ``claude auth status`` JSON: ``authMethod == "claude.ai"``
   with ``apiProvider == "firstParty"`` -> SUBSCRIPTION, any other value -> METERED;
   launch failure, timeout or parse failure -> UNKNOWN.
 * ``codex_auth``: asks Codex itself, in the run's working directory and environment,
@@ -43,7 +43,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Tuple
 
-from llm_kit.adapters.claude_env import _billing_diverting_hits, _claude_child_env
+from llm_kit.adapters.claude_env import _claude_child_env
 from llm_kit.adapters.claude_command import (
     CLAUDE_EXECUTABLE_ENV,
     ClaudeExecutableError,
@@ -60,6 +60,7 @@ from llm_kit.registry.cost import (
     SUBSCRIPTION,
     UNKNOWN,
     HarnessAuth,
+    billing_diverting_hits,
 )
 
 CODEX_AUTH_ENV = ("CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN")
@@ -143,7 +144,7 @@ def claude_auth(
     ``CLAUDECODE``); ``runner`` receives it as ``env=``.
     """
     env = os.environ if env is None else env
-    hits = _billing_diverting_hits(env)
+    hits = billing_diverting_hits(env)
     if hits:
         return HarnessAuth(METERED, f"{hits[0]} is set")
     try:

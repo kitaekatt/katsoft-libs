@@ -196,7 +196,7 @@ BILLING_DIVERTING_VARS: Tuple[str, ...] = (
 def _billing_diverting_hits(env: Mapping[str, str]) -> List[str]:
     """Names from :data:`BILLING_DIVERTING_VARS` that divert billing in ``env``.
 
-    The rule is :func:`llm_kit.adapters.claude_env._billing_diverting_hits`, the one
+    The rule is :func:`llm_kit.registry.cost.billing_diverting_hits` (imported through ``adapters.claude_env``), the one
     the sign-in probe ``claude_auth`` uses: a NON-EMPTY value, by exact-name lookup
     (never a substring scan, so ``ANTHROPIC_LOG`` never matches; an empty value is
     unset), except ``ANTHROPIC_BASE_URL`` set to the first-party

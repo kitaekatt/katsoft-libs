@@ -245,10 +245,13 @@ def test_claude_api_key_with_first_party_url_is_metered():
     ids=["first-party", "proxy", "key"],
 )
 def test_bg_preflight_uses_the_same_rule(env, hits):
-    # Preflight step 3 refuses exactly when these hits are non-empty.
+    # Preflight step 3 refuses exactly when these hits are non-empty; the public
+    # rule (used by orchestrate for native entries) gives the same hits.
     from llm_kit.pipeline.execution.drivers import claude_bg
+    from llm_kit.registry.cost import billing_diverting_hits
 
     assert claude_bg._billing_diverting_hits(env) == hits
+    assert billing_diverting_hits(env) == hits
 
 
 # ---------------------------------------------------------------------------

@@ -41,7 +41,7 @@ from collections.abc import Mapping
 from typing import Optional
 
 from llm_kit.registry.consent import env_name_key
-from llm_kit.registry.cost import BILLING_DIVERTING_VARS
+from llm_kit.registry.cost import billing_diverting_hits as _billing_diverting_hits  # noqa: F401 -- re-export for pipeline.execution, which may not import registry
 
 #: Removed from every Claude child. ``CLAUDECODE`` marks a process as running
 #: inside Claude Code; a ``claude`` started from inside a Claude Code session
@@ -73,7 +73,7 @@ def _claude_child_env(
     library's owner. Until it is made, only the ``--bg`` driver removes them,
     as it did before, in ``compose_worker_environment`` after this function
     (and ``claude_auth`` does not spawn at all while one diverts billing; see
-    :func:`_billing_diverting_hits`).
+    :func:`llm_kit.registry.cost.billing_diverting_hits`).
 
     Removals each path adds (each one predates this function and is kept
     unchanged):
@@ -114,32 +114,3 @@ def _claude_child_env(
 
 #: The first-party Anthropic API origin. ``ANTHROPIC_BASE_URL`` set to it routes
 #: nowhere else, so it does not divert billing from a claude.ai sign-in.
-_FIRST_PARTY_BASE_URL = "https://api.anthropic.com"
-
-
-def _billing_diverting_hits(env: Mapping[str, str]) -> list[str]:
-    """Names from :data:`~llm_kit.registry.cost.BILLING_DIVERTING_VARS` that divert
-    Claude billing away from the subscription session pool in ``env``: the one rule
-    for the sign-in probe (``harness_auth.claude_auth``) and the ``--bg`` driver's
-    preflight (``claude_bg._billing_diverting_hits``).
-
-    A name counts when its value is non-empty (exact-name lookup, never a substring
-    scan). The one exception: ``ANTHROPIC_BASE_URL`` equal to
-    ``https://api.anthropic.com``, with or without one trailing slash, in any
-    letter case. Any other value (another scheme, host, port, path or user part)
-    is a proxy and counts.
-    """
-    hits = []
-    for name in BILLING_DIVERTING_VARS:
-        value = env.get(name)
-        if not value:
-            continue
-        if name == "ANTHROPIC_BASE_URL" and _is_first_party_base_url(value):
-            continue
-        hits.append(name)
-    return hits
-
-
-def _is_first_party_base_url(value: str) -> bool:
-    url = value.lower()
-    return url in (_FIRST_PARTY_BASE_URL, _FIRST_PARTY_BASE_URL + "/")
