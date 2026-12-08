@@ -2,6 +2,22 @@
 
 Each released version has one entry. The quality bar is in the repository's root `AGENTS.md`, "Quality bar". An entry records which bar lines pass for the pieces that version adds or changes.
 
+## 1.48.0
+
+Claude and Codex count as subscription when their login is a subscription login.
+
+- `ANTHROPIC_BASE_URL` set to the first-party endpoint `https://api.anthropic.com` (with or without a trailing slash) does not divert billing. The Claude probe then reads `claude auth status`, and claude.ai auth counts as subscription. Any other base URL, an API key or an auth token still counts as metered.
+- One definition of the rule, `adapters.claude_env._billing_diverting_hits`, serves `harness_auth.claude_auth` and the `claude_bg` preflight.
+- The Codex probe reads `codex login status` first (an API key login counts as metered), then `codex doctor --json --network-only` for the model provider. It does not run the full doctor, which took 5 to 30 s or more and timed out. Each command has a 60 s bound.
+- Line 1: pass; the changed names are private, and their docstrings state the rule.
+- Line 2: pass; package version is `1.48.0` and this entry records the change.
+- Line 3: pass; `tests/llm-kit/test_harness_auth.py` covers first-party URL, proxy URL, key with first-party URL, the shared preflight rule, Codex ChatGPT login with a slow full doctor, and Codex API key login.
+- Line 4: pass; no client names, prompts or data added.
+- Line 5: pass; no example behavior changed.
+- Line 6: pass; no file format changed.
+- Line 7: pass; existing modules updated.
+- Line 8: pass; the billing rule has one definition and the tests above assert it. Live suite (`LLM_KIT_LIVE_CLAUDE=1`, Claude Code 2.1.337): 10 of 10 pass. The graph-labels case failed once on a model answer that did not fit the schema, then passed 2 of 2 reruns. Before this change the same case was refused on this machine (`ANTHROPIC_BASE_URL is set`).
+
 ## 1.47.0
 
 - Codex-backed review lanes set `extras.sandbox` to `read-only` and `extras.network` to `false`; other backends receive no extra controls. The review-lane CLI exposes `--sandbox read-only` as its only sandbox value.

@@ -73,26 +73,55 @@ def claude_status(**fields) -> str:
     return json.dumps(doc)
 
 
-def doctor(*, provider="openai", mode="chatgpt", stored_key="false", cl_status="ok",
-           ac_status="ok", schema=1, version="0.162.0", extra=None) -> str:
+def doctor(*, provider="openai", cl_status="ok", schema=1, version="0.174.0", extra=None) -> str:
+    """A ``codex doctor --json --network-only`` report: config and network checks, no auth check."""
     cl_details = {"model provider": provider, "cwd": "/somewhere", "CODEX_HOME": "/home/x/.codex"}
-    ac_details = {"stored auth mode": mode, "stored API key": stored_key,
-                  "stored ChatGPT tokens": "true", "auth file": "/home/x/.codex/auth.json"}
     if provider is None:
         del cl_details["model provider"]
     doc = {
         "schemaVersion": schema,
         "codexVersion": version,
-        "overallStatus": "warning",
+        "overallStatus": "ok",
         "checks": {
             "config.load": {"id": "config.load", "status": cl_status, "details": cl_details},
-            "auth.credentials": {"id": "auth.credentials", "status": ac_status, "details": ac_details},
-            "state.rollout_db_parity": {"status": "warning", "details": {}},
+            "network.websocket_reachability": {"status": "ok", "details": {"auth mode": "chatgpt"}},
         },
     }
     if extra:
         doc["checks"]["config.load"]["details"].update(extra)
     return json.dumps(doc)
+
+
+CHATGPT_LOGIN = "Logged in using ChatGPT\n"
+API_KEY_LOGIN = f"Logged in using an API key - {TOKEN[:8]}***{TOKEN[-5:]}\n"
+
+
+class Codex:
+    """A runner that answers like codex 0.174: ``login status`` writes its one line to stderr,
+    ``doctor --json --network-only`` answers in about a second, and the full ``doctor --json``
+    times out (its state and rollout checks take 5-30 s or more on a long history)."""
+
+    def __init__(self, *, login=CHATGPT_LOGIN, login_rc=0, login_stream="stderr", report=None,
+                 doctor_rc=0, raises=None, doctor_raises=None):
+        self.login, self.login_rc, self.login_stream = login, login_rc, login_stream
+        self.report = doctor() if report is None else report
+        self.doctor_rc, self.raises, self.doctor_raises = doctor_rc, raises, doctor_raises
+        self.calls: list = []
+
+    def __call__(self, argv, **kwargs):
+        self.calls.append((list(argv), kwargs))
+        if self.raises is not None:
+            raise self.raises
+        if "login" in argv:
+            out = {"stdout": "", "stderr": ""}
+            out[self.login_stream] = self.login
+            return subprocess.CompletedProcess(argv, self.login_rc, **out)
+        assert "doctor" in argv, argv
+        if "--network-only" not in argv:
+            raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+        if self.doctor_raises is not None:
+            raise self.doctor_raises
+        return subprocess.CompletedProcess(argv, self.doctor_rc, stdout=self.report, stderr="")
 
 
 # ---------------------------------------------------------------------------
@@ -167,9 +196,67 @@ def test_claude_status_failure_unknown(spy):
     assert claude_auth({}, runner=spy).state == UNKNOWN
 
 
+@pytest.mark.parametrize(
+    "url",
+    ["https://api.anthropic.com", "https://api.anthropic.com/", "HTTPS://API.ANTHROPIC.COM/"],
+    ids=["plain", "slash", "upper"],
+)
+def test_claude_first_party_base_url_is_subscription(url):
+    # The first-party API URL routes nowhere else: claude.ai auth still bills the subscription.
+    spy = Spy(stdout=claude_status())
+    auth = claude_auth({"ANTHROPIC_BASE_URL": url}, runner=spy)
+    assert auth.state == SUBSCRIPTION
+    assert len(spy.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://proxy.invalid",
+        "http://api.anthropic.com",
+        "https://api.anthropic.com.proxy.invalid",
+        "https://api.anthropic.com/v1/proxy",
+        "https://user@api.anthropic.com",
+        "https://api.anthropic.com:8443",
+    ],
+)
+def test_claude_proxy_base_url_is_metered(url):
+    spy = Spy(stdout=claude_status())
+    auth = claude_auth({"ANTHROPIC_BASE_URL": url}, runner=spy)
+    assert auth.state == METERED and "ANTHROPIC_BASE_URL" in auth.reason
+    assert spy.calls == []
+
+
+def test_claude_api_key_with_first_party_url_is_metered():
+    spy = Spy(stdout=claude_status())
+    env = {"ANTHROPIC_BASE_URL": "https://api.anthropic.com", "ANTHROPIC_API_KEY": "x"}
+    auth = claude_auth(env, runner=spy)
+    assert auth.state == METERED and "ANTHROPIC_API_KEY" in auth.reason
+    assert spy.calls == []
+
+
+@pytest.mark.parametrize(
+    ("env", "hits"),
+    [
+        ({"ANTHROPIC_BASE_URL": "https://api.anthropic.com/"}, []),
+        ({"ANTHROPIC_BASE_URL": "https://proxy.invalid"}, ["ANTHROPIC_BASE_URL"]),
+        ({"ANTHROPIC_BASE_URL": "https://api.anthropic.com", "ANTHROPIC_API_KEY": "x"}, ["ANTHROPIC_API_KEY"]),
+    ],
+    ids=["first-party", "proxy", "key"],
+)
+def test_bg_preflight_uses_the_same_rule(env, hits):
+    # Preflight step 3 refuses exactly when these hits are non-empty.
+    from llm_kit.pipeline.execution.drivers import claude_bg
+
+    assert claude_bg._billing_diverting_hits(env) == hits
+
+
 # ---------------------------------------------------------------------------
-# C8: codex_auth through `codex doctor --json`
+# C8: codex_auth through `codex login status` and `codex doctor --json --network-only`
 # ---------------------------------------------------------------------------
+
+LOGIN = ["codex", "login", "status"]
+NETWORK_DOCTOR = ["codex", "doctor", "--json", "--network-only"]
 
 
 def codex_home(tmp_path: Path, *, config: str = 'model_provider = "openai"\n') -> dict:
@@ -182,74 +269,82 @@ def codex_home(tmp_path: Path, *, config: str = 'model_provider = "openai"\n') -
 
 
 @pytest.mark.parametrize("name", ["CODEX_API_KEY", "OPENAI_API_KEY"])
-def test_codex_env_key_metered_without_doctor(tmp_path, name):
-    spy = Spy(stdout=doctor())
-    auth = codex_auth({**codex_home(tmp_path), name: "x"}, cwd=tmp_path, runner=spy)
+def test_codex_env_key_metered_without_running(tmp_path, name):
+    runner = Codex()
+    auth = codex_auth({**codex_home(tmp_path), name: "x"}, cwd=tmp_path, runner=runner)
     assert auth.state == METERED and name in auth.reason
-    assert spy.calls == []
+    assert runner.calls == []
 
 
-def test_codex_env_access_token_unknown_without_doctor(tmp_path):
-    spy = Spy(stdout=doctor())
-    auth = codex_auth({"CODEX_ACCESS_TOKEN": "x"}, cwd=tmp_path, runner=spy)
+def test_codex_env_access_token_unknown_without_running(tmp_path):
+    runner = Codex()
+    auth = codex_auth({"CODEX_ACCESS_TOKEN": "x"}, cwd=tmp_path, runner=runner)
     assert auth.state == UNKNOWN and "CODEX_ACCESS_TOKEN" in auth.reason
-    assert spy.calls == []
+    assert runner.calls == []
 
 
-def test_codex_env_empty_values_fall_through_to_doctor(tmp_path):
-    spy = Spy(stdout=doctor())
-    auth = codex_auth({name: "" for name in CODEX_AUTH_ENV}, cwd=tmp_path, runner=spy)
+def test_codex_env_empty_values_fall_through_to_the_probe(tmp_path):
+    runner = Codex()
+    auth = codex_auth({name: "" for name in CODEX_AUTH_ENV}, cwd=tmp_path, runner=runner)
     assert auth.state == SUBSCRIPTION
-    assert len(spy.calls) == 1
+    assert [argv for argv, _ in runner.calls] == [LOGIN, NETWORK_DOCTOR]
 
 
-def test_codex_doctor_openai_chatgpt_is_subscription(tmp_path):
-    spy = Spy(stdout=doctor())
-    auth = codex_auth(codex_home(tmp_path), cwd=tmp_path, runner=spy)
+def test_codex_chatgpt_login_is_subscription_when_full_doctor_is_slow(tmp_path):
+    # The Codex runner times out on the full `codex doctor --json`; the probe never runs it.
+    runner = Codex()
+    auth = codex_auth(codex_home(tmp_path), cwd=tmp_path, runner=runner)
     assert auth.state == SUBSCRIPTION
-    assert "0.162.0" in auth.reason
-    assert spy.calls[0][0] == ["codex", "doctor", "--json"]
+    assert "0.174.0" in auth.reason
+    assert [argv for argv, _ in runner.calls] == [LOGIN, NETWORK_DOCTOR]
+
+
+def test_codex_login_line_on_stdout_also_counts(tmp_path):
+    auth = codex_auth({}, cwd=tmp_path, runner=Codex(login_stream="stdout"))
+    assert auth.state == SUBSCRIPTION
+
+
+def test_codex_api_key_login_is_metered_without_doctor(tmp_path):
+    runner = Codex(login=API_KEY_LOGIN)
+    auth = codex_auth({}, cwd=tmp_path, runner=runner)
+    assert auth.state == METERED and "API key" in auth.reason
+    assert [argv for argv, _ in runner.calls] == [LOGIN]
 
 
 def test_codex_managed_provider_metered(tmp_path):
     # User files say openai + chatgpt; a managed/system/cloud layer made the effective provider azure.
     env = codex_home(tmp_path)
     assert 'model_provider = "openai"' in (Path(env["CODEX_HOME"]) / "config.toml").read_text()
-    auth = codex_auth(env, cwd=tmp_path, runner=Spy(stdout=doctor(provider="azure")))
+    auth = codex_auth(env, cwd=tmp_path, runner=Codex(report=doctor(provider="azure")))
     assert auth.state == METERED
     assert "azure" in auth.reason
 
 
 @pytest.mark.parametrize(
-    "fields",
-    [{"mode": "apiKey"}, {"stored_key": "true"}, {"mode": "amazonBedrock"}],
-    ids=["mode-apikey", "stored-key-true", "mode-bedrock"],
-)
-def test_codex_doctor_apikey_auth_metered(tmp_path, fields):
-    auth = codex_auth({}, cwd=tmp_path, runner=Spy(stdout=doctor(**fields)))
-    assert auth.state == METERED
-
-
-@pytest.mark.parametrize(
-    "spy",
+    "runner",
     [
-        Spy(raises=FileNotFoundError("codex")),
-        Spy(raises=subprocess.TimeoutExpired(["codex"], 30)),
-        Spy(stdout=doctor(), returncode=1),
-        Spy(stdout="not json"),
-        Spy(stdout="[]"),
-        Spy(stdout=doctor(schema=2)),
-        Spy(stdout=doctor(schema=True)),
-        Spy(stdout=doctor(provider=None)),
-        Spy(stdout=doctor(cl_status="warn")),
-        Spy(stdout=doctor(ac_status="warning")),
-        Spy(stdout=json.dumps({"schemaVersion": 1, "checks": {}})),
+        Codex(raises=FileNotFoundError("codex")),
+        Codex(raises=subprocess.TimeoutExpired(["codex"], 60)),
+        Codex(login="Not logged in\n", login_rc=1),
+        Codex(login="Not logged in\n"),
+        Codex(login="Logged in using something new\n"),
+        Codex(login=""),
+        Codex(doctor_raises=subprocess.TimeoutExpired(["codex"], 60)),
+        Codex(doctor_rc=1),
+        Codex(report="not json"),
+        Codex(report="[]"),
+        Codex(report=doctor(schema=2)),
+        Codex(report=doctor(schema=True)),
+        Codex(report=doctor(provider=None)),
+        Codex(report=doctor(cl_status="warn")),
+        Codex(report=json.dumps({"schemaVersion": 1, "checks": {}})),
     ],
-    ids=["missing", "timeout", "exit1", "nonjson", "list", "schema2", "schema-bool",
-         "no-provider", "config-warn", "auth-warn", "no-checks"],
+    ids=["missing", "timeout", "not-logged-in-exit1", "not-logged-in", "new-login-kind", "no-output",
+         "doctor-timeout", "doctor-exit1", "nonjson", "list", "schema2", "schema-bool", "no-provider",
+         "config-warn", "no-checks"],
 )
-def test_codex_doctor_failure_unknown(tmp_path, spy):
-    assert codex_auth({}, cwd=tmp_path, runner=spy).state == UNKNOWN
+def test_codex_probe_failure_unknown(tmp_path, runner):
+    assert codex_auth({}, cwd=tmp_path, runner=runner).state == UNKNOWN
 
 
 def test_codex_launches_the_resolved_prefix(tmp_path, monkeypatch):
@@ -261,55 +356,64 @@ def test_codex_launches_the_resolved_prefix(tmp_path, monkeypatch):
         return ("cmd", "/c", "C:/bin/codex.cmd")
 
     monkeypatch.setattr(harness_auth, "resolve_cli", resolve)
-    spy = Spy(stdout=doctor())
-    assert codex_auth({"PATH": "/p"}, cwd=tmp_path, runner=spy).state == SUBSCRIPTION
-    assert spy.calls[0][0] == ["cmd", "/c", "C:/bin/codex.cmd", "doctor", "--json"]
+    runner = Codex()
+    assert codex_auth({"PATH": "/p"}, cwd=tmp_path, runner=runner).state == SUBSCRIPTION
+    shim = ["cmd", "/c", "C:/bin/codex.cmd"]
+    assert [argv for argv, _ in runner.calls] == [shim + LOGIN[1:], shim + NETWORK_DOCTOR[1:]]
     assert seen == [("codex", "/p")]
 
 
 def test_codex_not_on_path_is_unknown_without_running(tmp_path, monkeypatch):
     monkeypatch.setattr(harness_auth, "resolve_cli", lambda name, path=None: None)
-    spy = Spy(stdout=doctor())
-    auth = codex_auth({}, cwd=tmp_path, runner=spy)
+    runner = Codex()
+    auth = codex_auth({}, cwd=tmp_path, runner=runner)
     assert auth.state == UNKNOWN
     assert auth.reason == "codex is not on PATH"
-    assert spy.calls == []
+    assert runner.calls == []
 
 
 @pytest.mark.parametrize("value", ["", "relative/codex"], ids=["empty", "relative"])
 def test_codex_unusable_executable_variable_is_unknown_and_named(tmp_path, monkeypatch, value):
     monkeypatch.setenv("LLM_KIT_CODEX_EXECUTABLE", value)
-    spy = Spy(stdout=doctor())
-    auth = codex_auth({}, cwd=tmp_path, runner=spy)
+    runner = Codex()
+    auth = codex_auth({}, cwd=tmp_path, runner=runner)
     assert auth.state == UNKNOWN
     assert "LLM_KIT_CODEX_EXECUTABLE" in auth.reason
-    assert spy.calls == []
+    assert runner.calls == []
 
 
 def test_codex_executable_variable_naming_a_missing_command_is_unknown_and_named(tmp_path, monkeypatch):
     monkeypatch.setenv("LLM_KIT_CODEX_EXECUTABLE", "no-such-codex")
     monkeypatch.setattr(harness_auth, "resolve_cli", lambda name, path=None: None)
-    auth = codex_auth({}, cwd=tmp_path, runner=Spy(stdout=doctor()))
+    auth = codex_auth({}, cwd=tmp_path, runner=Codex())
     assert auth.state == UNKNOWN
     assert "LLM_KIT_CODEX_EXECUTABLE" in auth.reason
 
 
 def test_codex_unknown_is_not_cached(tmp_path):
-    failing, working = Spy(raises=subprocess.TimeoutExpired(["codex"], 30)), Spy(stdout=doctor())
+    failing = Codex(doctor_raises=subprocess.TimeoutExpired(["codex"], 60))
     assert codex_auth({}, cwd=tmp_path, runner=failing).state == UNKNOWN
-    assert codex_auth({}, cwd=tmp_path, runner=working).state == SUBSCRIPTION
+    assert codex_auth({}, cwd=tmp_path, runner=Codex()).state == SUBSCRIPTION
 
 
-def test_codex_doctor_uses_run_cwd_and_env(tmp_path):
-    spy = Spy(stdout=doctor())
+def test_codex_probe_uses_run_cwd_and_env(tmp_path):
+    runner = Codex()
     workspace = tmp_path / "ws"
     workspace.mkdir()
     env = {"PATH": "/bin", "HOME": "/h", "CODEX_HOME": "/c"}
-    codex_auth(env, cwd=workspace, runner=spy, timeout_s=12)
-    _, kwargs = spy.calls[0]
-    assert kwargs["cwd"] == str(workspace)
-    assert kwargs["env"] == env
-    assert kwargs["timeout"] == 12
+    codex_auth(env, cwd=workspace, runner=runner, timeout_s=12)
+    assert len(runner.calls) == 2
+    for _, kwargs in runner.calls:
+        assert kwargs["cwd"] == str(workspace)
+        assert kwargs["env"] == env
+        assert kwargs["timeout"] == 12
+
+
+def test_codex_default_timeout_outlasts_the_websocket_check(tmp_path):
+    # The network-only doctor waits up to 15 s for its WebSocket connect.
+    runner = Codex()
+    codex_auth({}, cwd=tmp_path, runner=runner)
+    assert all(kwargs["timeout"] > 15 for _, kwargs in runner.calls)
 
 
 def test_probe_passes_cwd_and_env_through(tmp_path, monkeypatch):
@@ -330,22 +434,22 @@ def test_probe_passes_cwd_and_env_through(tmp_path, monkeypatch):
 
 
 def test_codex_cache_key_includes_cwd(tmp_path):
-    spy = Spy(stdout=doctor())
+    runner = Codex()
     a, b = tmp_path / "a", tmp_path / "b"
     a.mkdir(), b.mkdir()
     env = {"CODEX_HOME": "/c"}
-    codex_auth(env, cwd=a, runner=spy)
-    codex_auth(env, cwd=a, runner=spy)
-    assert len(spy.calls) == 1
-    codex_auth(env, cwd=b, runner=spy)
-    assert len(spy.calls) == 2
+    codex_auth(env, cwd=a, runner=runner)
+    codex_auth(env, cwd=a, runner=runner)
+    assert len(runner.calls) == 2
+    codex_auth(env, cwd=b, runner=runner)
+    assert len(runner.calls) == 4
 
 
 def test_codex_cache_key_includes_codex_home(tmp_path):
-    spy = Spy(stdout=doctor())
-    codex_auth({"CODEX_HOME": "/one"}, cwd=tmp_path, runner=spy)
-    codex_auth({"CODEX_HOME": "/two"}, cwd=tmp_path, runner=spy)
-    assert len(spy.calls) == 2
+    runner = Codex()
+    codex_auth({"CODEX_HOME": "/one"}, cwd=tmp_path, runner=runner)
+    codex_auth({"CODEX_HOME": "/two"}, cwd=tmp_path, runner=runner)
+    assert len(runner.calls) == 4
 
 
 # ---------------------------------------------------------------------------
@@ -363,23 +467,27 @@ def test_reasons_hold_no_secret(tmp_path):
     leaky = {"auth file": TOKEN, "access_token": TOKEN, "model provider detail": TOKEN}
     reasons = [
         claude_auth({"ANTHROPIC_API_KEY": TOKEN}, runner=Spy()).reason,
+        claude_auth({"ANTHROPIC_BASE_URL": f"https://{TOKEN}@proxy.invalid"}, runner=Spy()).reason,
         claude_auth({}, runner=Spy(stdout=claude_status(authMethod="console", orgId=TOKEN,
                                                          email=TOKEN))).reason,
         claude_auth({}, runner=Spy(stdout=claude_status(email=TOKEN, orgId=TOKEN))).reason,
         claude_auth({}, runner=Spy(stdout=claude_status(authMethod=TOKEN))).reason,
         claude_auth({}, runner=Spy(stdout=TOKEN, returncode=0)).reason,
-        fresh_codex({**env, "OPENAI_API_KEY": TOKEN}, cwd=tmp_path, runner=Spy()).reason,
-        fresh_codex({**env, "CODEX_API_KEY": TOKEN}, cwd=tmp_path, runner=Spy()).reason,
-        fresh_codex({**env, "CODEX_ACCESS_TOKEN": TOKEN}, cwd=tmp_path, runner=Spy()).reason,
-        fresh_codex(env, cwd=tmp_path, runner=Spy(stdout=doctor(extra=leaky))).reason,
-        fresh_codex(env, cwd=tmp_path, runner=Spy(stdout=doctor(provider=TOKEN, extra=leaky))).reason,
-        fresh_codex(env, cwd=tmp_path, runner=Spy(stdout=doctor(mode=TOKEN, extra=leaky))).reason,
-        fresh_codex(env, cwd=tmp_path, runner=Spy(stdout=doctor(version=TOKEN, extra=leaky))).reason,
-        fresh_codex(env, cwd=tmp_path, runner=Spy(stdout=TOKEN)).reason,
-        fresh_codex(env, cwd=tmp_path, runner=Spy(raises=OSError(TOKEN))).reason,
+        fresh_codex({**env, "OPENAI_API_KEY": TOKEN}, cwd=tmp_path, runner=Codex()).reason,
+        fresh_codex({**env, "CODEX_API_KEY": TOKEN}, cwd=tmp_path, runner=Codex()).reason,
+        fresh_codex({**env, "CODEX_ACCESS_TOKEN": TOKEN}, cwd=tmp_path, runner=Codex()).reason,
+        fresh_codex(env, cwd=tmp_path, runner=Codex(login=f"Logged in using an API key - {TOKEN}\n")).reason,
+        fresh_codex(env, cwd=tmp_path, runner=Codex(login=API_KEY_LOGIN)).reason,
+        fresh_codex(env, cwd=tmp_path, runner=Codex(login=TOKEN)).reason,
+        fresh_codex(env, cwd=tmp_path, runner=Codex(login=TOKEN, login_rc=1)).reason,
+        fresh_codex(env, cwd=tmp_path, runner=Codex(report=doctor(extra=leaky))).reason,
+        fresh_codex(env, cwd=tmp_path, runner=Codex(report=doctor(provider=TOKEN, extra=leaky))).reason,
+        fresh_codex(env, cwd=tmp_path, runner=Codex(report=doctor(version=TOKEN, extra=leaky))).reason,
+        fresh_codex(env, cwd=tmp_path, runner=Codex(report=TOKEN)).reason,
+        fresh_codex(env, cwd=tmp_path, runner=Codex(raises=OSError(TOKEN))).reason,
     ]
     assert all(reasons)
-    assert not [r for r in reasons if TOKEN in r]
+    assert not [r for r in reasons if TOKEN in r or API_KEY_LOGIN.strip() in r]
 
 
 # ---------------------------------------------------------------------------
@@ -410,7 +518,16 @@ def test_real_subprocess_codex_runs_in_cwd(tmp_path, monkeypatch):
     bin_dir, ws = tmp_path / "bin", tmp_path / "ws"
     bin_dir.mkdir(), ws.mkdir()
     record = tmp_path / "rec"
-    _fake(bin_dir, "codex", doctor(), record)
+    script = bin_dir / "codex"
+    # Like codex 0.174: `login status` prints to stderr; only the network-only doctor answers.
+    script.write_text(
+        "#!/bin/sh\n"
+        f"pwd >> '{record}'\n"
+        'if [ "$1" = login ]; then echo "Logged in using ChatGPT" >&2; exit 0; fi\n'
+        'if [ "$3" = --network-only ]; then printf \'%s\' \'' + doctor() + "'; exit 0; fi\n"
+        "exit 9\n"
+    )
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
     env = {"PATH": f"{bin_dir}{os.pathsep}/bin{os.pathsep}/usr/bin"}
     assert codex_auth(env, cwd=ws).state == SUBSCRIPTION
-    assert Path(record.read_text().strip()).resolve() == ws.resolve()
+    assert {Path(line).resolve() for line in record.read_text().split()} == {ws.resolve()}

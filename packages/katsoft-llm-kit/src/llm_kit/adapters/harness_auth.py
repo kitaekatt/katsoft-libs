@@ -5,17 +5,27 @@ Answers one question per harness: is it running on a subscription session pool
 callers treat as spend). Reasons name fields and variables, never secret values.
 
 * ``claude_auth``: any diverting variable set and non-empty -> METERED naming the
-  variable; otherwise ``claude auth status`` JSON: ``authMethod == "claude.ai"``
+  variable (``ANTHROPIC_BASE_URL`` set to the first-party ``https://api.anthropic.com``
+  does not divert: :func:`llm_kit.adapters.claude_env._billing_diverting_hits`); otherwise ``claude auth status`` JSON: ``authMethod == "claude.ai"``
   with ``apiProvider == "firstParty"`` -> SUBSCRIPTION, any other value -> METERED;
   launch failure, timeout or parse failure -> UNKNOWN.
-* ``codex_auth``: asks Codex for its own resolved configuration with
-  ``codex doctor --json`` in the run's working directory and environment, launched through
-  ``resolve_cli`` (so a Windows ``codex.cmd`` shim runs). An auth
+* ``codex_auth``: asks Codex itself, in the run's working directory and environment,
+  launched through ``resolve_cli`` (so a Windows ``codex.cmd`` shim runs). An auth
   environment variable gives METERED (or UNKNOWN for ``CODEX_ACCESS_TOKEN`` alone)
-  before doctor runs. SUBSCRIPTION only when doctor shows provider ``openai``,
-  ChatGPT auth and no stored API key; another provider or auth mode is METERED;
-  anything else (codex not on PATH, non-zero exit, timeout, unknown schema, missing
-  field, a check status other than ok) is UNKNOWN. No file-reading fallback.
+  before anything runs. Then two fast commands:
+
+  1. ``codex login status`` (codex writes its one line to stderr; both streams are
+     read). "Logged in using ChatGPT" continues; "Logged in using an API key" is
+     METERED (the masked key in that line is never quoted); anything else, or a
+     non-zero exit, is UNKNOWN.
+  2. ``codex doctor --json --network-only`` for the effective model provider
+     (``config.load`` details, after managed, system and cloud layers). Provider
+     ``openai`` is SUBSCRIPTION; another provider is METERED; an unknown schema, a
+     missing field or a check status other than ok is UNKNOWN.
+
+  The full ``codex doctor --json`` is never run: its state and rollout checks take
+  5-30 s or more on a long history. A launch failure or timeout is UNKNOWN. No
+  file-reading fallback.
   Definitive results (SUBSCRIPTION, METERED) are cached per process, keyed by
   ``(cwd, CODEX_AUTH_ENV values, CODEX_HOME)``; UNKNOWN is never cached, so a timeout
   does not stick.
@@ -33,7 +43,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Tuple
 
-from llm_kit.adapters.claude_env import _claude_child_env
+from llm_kit.adapters.claude_env import _billing_diverting_hits, _claude_child_env
 from llm_kit.adapters.claude_command import (
     CLAUDE_EXECUTABLE_ENV,
     ClaudeExecutableError,
@@ -46,7 +56,6 @@ from llm_kit.adapters.codex_command import (
     resolve_cli,
 )
 from llm_kit.registry.cost import (
-    BILLING_DIVERTING_VARS,
     METERED,
     SUBSCRIPTION,
     UNKNOWN,
@@ -80,7 +89,7 @@ def _quote(value: object) -> str:
     return "<unrecognized>"
 
 
-def _run_json(
+def _run(
     argv: list,
     *,
     what: str,
@@ -88,8 +97,8 @@ def _run_json(
     cwd: Optional[Path],
     runner: Callable[..., subprocess.CompletedProcess],
     timeout_s: float,
-) -> Tuple[Optional[Any], Optional[str]]:
-    """Run ``argv`` and parse its stdout as JSON: ``(document, None)`` or ``(None, failure reason)``."""
+) -> Tuple[Optional[subprocess.CompletedProcess], Optional[str]]:
+    """Run ``argv``: ``(finished process with exit 0, None)`` or ``(None, failure reason)``."""
     try:
         done = runner(
             argv,
@@ -107,6 +116,14 @@ def _run_json(
         return None, f"{what} could not run ({type(exc).__name__})"
     if done.returncode != 0:
         return None, f"{what} exited {done.returncode}"
+    return done, None
+
+
+def _run_json(argv: list, *, what: str, **kwargs: Any) -> Tuple[Optional[Any], Optional[str]]:
+    """Run ``argv`` and parse its stdout as JSON: ``(document, None)`` or ``(None, failure reason)``."""
+    done, failure = _run(argv, what=what, **kwargs)
+    if done is None:
+        return None, failure
     try:
         return json.loads(done.stdout), None
     except (TypeError, ValueError):
@@ -126,9 +143,9 @@ def claude_auth(
     ``CLAUDECODE``); ``runner`` receives it as ``env=``.
     """
     env = os.environ if env is None else env
-    for name in BILLING_DIVERTING_VARS:
-        if env.get(name):
-            return HarnessAuth(METERED, f"{name} is set")
+    hits = _billing_diverting_hits(env)
+    if hits:
+        return HarnessAuth(METERED, f"{hits[0]} is set")
     try:
         # Unset: the bare name, as always. Set: validated and resolved, so a
         # bad value is named here rather than surfacing as a FileNotFoundError.
@@ -165,31 +182,34 @@ def _doctor_check(doc: Mapping[str, Any], name: str) -> Optional[Mapping[str, An
     return check if isinstance(check.get("details"), dict) else None
 
 
+def _codex_from_login(done: subprocess.CompletedProcess) -> Optional[HarnessAuth]:
+    """Interpret ``codex login status``: None for a ChatGPT login, else the verdict."""
+    text = f"{done.stdout or ''}\n{done.stderr or ''}"
+    if "Logged in using ChatGPT" in text:
+        return None
+    if "Logged in using an API key" in text:
+        return HarnessAuth(METERED, "codex login status: API key login")
+    return HarnessAuth(UNKNOWN, "codex login status: not a ChatGPT or API key login")
+
+
 def _codex_from_doctor(doc: Any) -> HarnessAuth:
-    """Interpret one ``codex doctor --json`` report (see the module docstring for the rule)."""
+    """Interpret one ``codex doctor --json --network-only`` report after a ChatGPT login."""
     if not isinstance(doc, dict):
         return HarnessAuth(UNKNOWN, "codex doctor report is not an object")
     schema = doc.get("schemaVersion")
     if isinstance(schema, bool) or schema != DOCTOR_SCHEMA:
         return HarnessAuth(UNKNOWN, f"codex doctor schemaVersion is not {DOCTOR_SCHEMA}")
-    cl, ac = _doctor_check(doc, "config.load"), _doctor_check(doc, "auth.credentials")
-    if cl is None or ac is None:
-        return HarnessAuth(UNKNOWN, "codex doctor config.load or auth.credentials is missing or not ok")
+    cl = _doctor_check(doc, "config.load")
+    if cl is None:
+        return HarnessAuth(UNKNOWN, "codex doctor config.load is missing or not ok")
     provider = cl["details"].get("model provider")
-    mode = ac["details"].get("stored auth mode")
-    stored_key = ac["details"].get("stored API key")
-    if not all(isinstance(v, str) for v in (provider, mode, stored_key)):
-        return HarnessAuth(UNKNOWN, "codex doctor lacks model provider, stored auth mode or stored API key")
+    if not isinstance(provider, str):
+        return HarnessAuth(UNKNOWN, "codex doctor lacks the model provider")
     if provider != "openai":
         return HarnessAuth(METERED, f"codex doctor: effective provider {_quote(provider)}")
-    if mode != "chatgpt" or stored_key != "false":
-        return HarnessAuth(
-            METERED,
-            f"codex doctor: stored auth mode {_quote(mode)}, stored API key {_quote(stored_key)}",
-        )
     return HarnessAuth(
         SUBSCRIPTION,
-        f"doctor: provider openai, chatgpt auth (codex {_quote(doc.get('codexVersion'))})",
+        f"codex: ChatGPT login, provider openai (codex {_quote(doc.get('codexVersion'))})",
     )
 
 
@@ -198,9 +218,14 @@ def codex_auth(
     *,
     cwd: Path,
     runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
-    timeout_s: float = 30.0,
+    timeout_s: float = 60.0,
 ) -> HarnessAuth:
-    """Codex authentication state via ``codex doctor --json`` run in ``cwd`` with ``env``."""
+    """Codex authentication state via ``codex login status`` and
+    ``codex doctor --json --network-only``, run in ``cwd`` with ``env`` (module docstring).
+
+    ``timeout_s`` applies to each command; the network-only doctor waits up to 15 s
+    for its WebSocket check.
+    """
     env = os.environ if env is None else env
     for name in CODEX_AUTH_ENV[:2]:
         if env.get(name):
@@ -229,11 +254,14 @@ def codex_auth(
         if CODEX_EXECUTABLE_ENV in os.environ:
             return HarnessAuth(UNKNOWN, f"{CODEX_EXECUTABLE_ENV} names a command that is not on PATH")
         return HarnessAuth(UNKNOWN, "codex is not on PATH")
-    doc, failure = _run_json(
-        [*prefix, "doctor", "--json"], what="codex doctor",
-        env=env, cwd=cwd, runner=runner, timeout_s=timeout_s,
-    )
-    auth = HarnessAuth(UNKNOWN, failure) if failure is not None else _codex_from_doctor(doc)
+    run = {"env": env, "cwd": cwd, "runner": runner, "timeout_s": timeout_s}
+    done, failure = _run([*prefix, "login", "status"], what="codex login status", **run)
+    auth = HarnessAuth(UNKNOWN, failure) if done is None else _codex_from_login(done)
+    if auth is None:
+        doc, failure = _run_json(
+            [*prefix, "doctor", "--json", "--network-only"], what="codex doctor", **run,
+        )
+        auth = HarnessAuth(UNKNOWN, failure) if failure is not None else _codex_from_doctor(doc)
     if auth.state != UNKNOWN:
         _CODEX_CACHE[key] = auth
     return auth

@@ -60,7 +60,9 @@ LOCAL, SUBSCRIPTION, METERED, UNKNOWN = "local", "subscription", "metered", "unk
 COST_CLASSES = (LOCAL, SUBSCRIPTION, METERED)
 
 # Billing-diverting environment variables: any of these set and non-empty routes
-# Claude billing away from the subscription session pool. Must equal
+# Claude billing away from the subscription session pool, except
+# ANTHROPIC_BASE_URL set to the first-party https://api.anthropic.com (the rule is
+# llm_kit.adapters.claude_env._billing_diverting_hits). Must equal
 # ``llm_kit.pipeline.execution.drivers.claude_bg.BILLING_DIVERTING_VARS``.
 BILLING_DIVERTING_VARS = (
     "ANTHROPIC_API_KEY",

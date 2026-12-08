@@ -174,8 +174,9 @@ def _bg_env(tmp_path: Path, monkeypatch) -> dict:
 
 def _harness_auth_env(tmp_path: Path, monkeypatch) -> dict:
     from llm_kit.adapters import harness_auth
+    from llm_kit.registry.cost import BILLING_DIVERTING_VARS
 
-    for name in harness_auth.BILLING_DIVERTING_VARS:  # with one set, the probe answers metered unspawned
+    for name in BILLING_DIVERTING_VARS:  # with one set, the probe answers metered unspawned
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv(harness_auth.CLAUDE_EXECUTABLE_ENV, raising=False)
     seen: dict = {}

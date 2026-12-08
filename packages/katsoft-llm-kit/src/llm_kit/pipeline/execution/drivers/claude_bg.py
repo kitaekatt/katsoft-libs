@@ -121,6 +121,7 @@ from llm_kit.adapters.claude_command import (
     batch_shim_spawn_argv,
     resolve_claude_executable,
 )
+from llm_kit.adapters.claude_env import _billing_diverting_hits as _diverting_hits
 from llm_kit.adapters.claude_env import _claude_child_env
 from llm_kit.pipeline.execution.adapter import RunAdapter
 from llm_kit.pipeline.execution.controller import record_halt
@@ -193,14 +194,14 @@ BILLING_DIVERTING_VARS: Tuple[str, ...] = (
 
 
 def _billing_diverting_hits(env: Mapping[str, str]) -> List[str]:
-    """Names from :data:`BILLING_DIVERTING_VARS` set to a NON-EMPTY value in
-    ``env``. Exact-name dict lookup -- never a substring scan -- so a name
-    that merely shares a prefix (``ANTHROPIC_LOG``,
-    ``CLAUDE_CODE_ENABLE_TELEMETRY``) never matches, and an explicitly empty
-    value (``ANTHROPIC_API_KEY=""``) is treated as unset, mirroring
-    :meth:`~llm_kit.pipeline.execution.adapter.WorkerEnvironment.check`'s own
-    forbidden-var truthiness (``if os.environ.get(name):``)."""
-    return [name for name in BILLING_DIVERTING_VARS if env.get(name)]
+    """Names from :data:`BILLING_DIVERTING_VARS` that divert billing in ``env``.
+
+    The rule is :func:`llm_kit.adapters.claude_env._billing_diverting_hits`, the one
+    the sign-in probe ``claude_auth`` uses: a NON-EMPTY value, by exact-name lookup
+    (never a substring scan, so ``ANTHROPIC_LOG`` never matches; an empty value is
+    unset), except ``ANTHROPIC_BASE_URL`` set to the first-party
+    ``https://api.anthropic.com``, which routes nowhere else."""
+    return _diverting_hits(env)
 
 
 # ---------------------------------------------------------------------------
@@ -551,9 +552,10 @@ def preflight(
         version_output = ""
         warnings.append(f"`claude --version` could not be run: {exc}")
 
-    # 3. Auth fails closed: any BILLING_DIVERTING_VARS name set non-empty
-    # refuses. Exact-name membership (see _billing_diverting_hits), never
-    # substring matching.
+    # 3. Auth fails closed: any BILLING_DIVERTING_VARS name that diverts
+    # billing refuses (see _billing_diverting_hits: set non-empty, except the
+    # first-party ANTHROPIC_BASE_URL). Exact-name membership, never substring
+    # matching.
     hits = _billing_diverting_hits(env)
     if hits:
         raise PreflightError(
