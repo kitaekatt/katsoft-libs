@@ -117,7 +117,12 @@ from .effort import (
     TOP_LEVEL,
     EffortDelivery,
 )
-from .conserve import ConserveConfigError, ConserveSpec, parse_conserve_usage
+from .conserve import (
+    _CONSERVE_USAGE_OMITTED,
+    ConserveConfigError,
+    ConserveSpec,
+    parse_conserve_usage,
+)
 from .user_paths import neutral_registry_file
 
 #: Environment variable overriding the registry path.
@@ -206,6 +211,7 @@ class EndpointEntry:
     tier: Optional[int] = None
     family: Optional[str] = None
     conserve_usage: Optional[ConserveSpec] = None
+    conserve_usage_omitted: bool = False
     routing: Optional["RoutingConfig"] = None
     key_file: Optional[str] = None
     frontdoor: bool = False
@@ -339,10 +345,21 @@ def _conserve_spec(
     """
     try:
         return parse_conserve_usage(
-            raw.get("conserve_usage"), source=source, entry_id=entry_id
+            raw.get("conserve_usage", _CONSERVE_USAGE_OMITTED),
+            source=source, entry_id=entry_id
         )
     except ConserveConfigError as exc:
         raise EndpointMetadataError(str(exc)) from exc
+
+
+def _conserve_fields(
+    raw: Mapping[str, object], *, source: str, entry_id: str
+) -> tuple[Optional[ConserveSpec], bool]:
+    """Return the explicit conserve spec and whether its key was omitted."""
+    spec = _conserve_spec(raw, source=source, entry_id=entry_id)
+    if spec is not None and spec.implicit:
+        return None, True
+    return spec, False
 
 
 def parse_classification_fields(
@@ -756,6 +773,9 @@ def load_endpoint_registry(
                 tier, family = parse_classification_fields(
                     raw, source=f"model-endpoints registry '{path}'", entry_id=key
                 )
+                conserve_spec, conserve_omitted = _conserve_fields(
+                    raw, source=f"model-endpoints registry '{path}'", entry_id=key
+                )
                 entries[key] = EndpointEntry(
                     id=key,
                     base_url=None,
@@ -774,9 +794,8 @@ def load_endpoint_registry(
                     ),
                     tier=tier,
                     family=family,
-                    conserve_usage=_conserve_spec(
-                        raw, source=f"model-endpoints registry '{path}'", entry_id=key
-                    ),
+                    conserve_usage=conserve_spec,
+                    conserve_usage_omitted=conserve_omitted,
                     endpoint=parse_harness_endpoint(
                         raw,
                         source=f"model-endpoints registry '{path}'",
@@ -800,6 +819,9 @@ def load_endpoint_registry(
             )
             frontdoor = parse_frontdoor(
                 raw, source=f"model-endpoints registry '{path}'", entry_id=key, notes=notes
+            )
+            conserve_spec, conserve_omitted = _conserve_fields(
+                raw, source=f"model-endpoints registry '{path}'", entry_id=key
             )
             entries[key] = EndpointEntry(
                 id=key,
@@ -830,9 +852,8 @@ def load_endpoint_registry(
                 kind=TRANSPORT_KIND,
                 tier=tier,
                 family=family,
-                conserve_usage=_conserve_spec(
-                    raw, source=f"model-endpoints registry '{path}'", entry_id=key
-                ),
+                conserve_usage=conserve_spec,
+                conserve_usage_omitted=conserve_omitted,
                 routing=parse_routing(
                     raw, source=f"model-endpoints registry '{path}'", entry_id=key, notes=notes
                 ),

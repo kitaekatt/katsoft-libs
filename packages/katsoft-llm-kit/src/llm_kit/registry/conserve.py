@@ -65,6 +65,9 @@ POOL_MODEL_SCOPED = "model_scoped"
 #: Codex's own name for its principal window.
 POOL_PRIMARY = "primary"
 
+#: Internal parser input that distinguishes a missing key from explicit false.
+_CONSERVE_USAGE_OMITTED = object()
+
 
 @dataclass(frozen=True)
 class Budget:
@@ -127,11 +130,15 @@ class ConserveSpec:
     """A parsed ``conserve_usage`` declaration.
 
     ``display_name`` applies only to :data:`POOL_MODEL_SCOPED`, where the pool
-    is an array and an entry has to be picked out of it by label.
+    is an array and an entry has to be picked out of it by label. ``implicit``
+    marks a registry key that was omitted; registry entries keep this separate
+    from an explicit spec, and session dispatch enables its seven-day pool only
+    after subscription auth is verified.
     """
 
     pool: str
     display_name: Optional[str] = None
+    implicit: bool = False
 
     def to_json(self) -> Dict[str, Any]:
         result: Dict[str, Any] = {"pool": self.pool}
@@ -147,7 +154,8 @@ def parse_conserve_usage(
 
     Accepted forms, and nothing else::
 
-        conserve_usage: false                       # or omitted -- not opted in
+        conserve_usage: false                       # explicitly not opted in
+        <key omitted>                                # resolved after auth verification
         conserve_usage: true                        # the all-model weekly pool
         conserve_usage: {pool: seven_day}
         conserve_usage: {pool: model_scoped, display_name: Fable}
@@ -157,6 +165,8 @@ def parse_conserve_usage(
             no-op if tolerated -- the entry would read as opted-in-but-never-
             paced -- so it is refused at parse time instead.
     """
+    if value is _CONSERVE_USAGE_OMITTED:
+        return ConserveSpec(pool=POOL_SEVEN_DAY, implicit=True)
     if value is None or value is False:
         return None
     if value is True:

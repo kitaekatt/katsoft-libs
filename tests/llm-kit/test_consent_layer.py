@@ -371,7 +371,7 @@ def test_describe_consent_scope_applies_the_scope_over_the_global_policy(describ
     assert "`llm-kit consent set --scope orchestrate --subscription on`" in doc["switched_off"][0]["detail"]
     assert doc["consent"]["scope"] == "orchestrate"
     code, doc, _err = described("--consent")  # the global policy has everything on
-    assert [e["id"] for e in doc["rendered_entries"]] == ["lan", "paid", "cl"] and "switched_off" not in doc
+    assert [e["id"] for e in doc["rendered_entries"]] == ["lan", "cl", "paid"] and "switched_off" not in doc
 
 
 def test_describe_allow_is_the_callers_own_filter_and_never_reads_the_layer(described, home):  # noqa: F811

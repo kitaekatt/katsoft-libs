@@ -22,8 +22,10 @@ from llm_kit.schema import formats
 from llm_kit.schema.json_schema import validate
 
 SPEC = ConserveSpec(pool="seven_day")
-RULE = ("Rule: choose a usable reset entry from this declaration; choose another only for "
-        "independence or after a failed dispatch, and announce why.")
+RULE = d.RULE_CHOICE_SESSION.replace(
+    "dispatch to the [default] entry, the first usable entry in this ranked order.",
+    "dispatch to the first usable reset entry in ranked order.",
+)
 CASES = json.loads((Path(__file__).resolve().parents[1] / "formats/model-overrides/cases.json").read_text())
 
 
@@ -140,7 +142,10 @@ def test_reset_exhausted_usable_order_actual_text_and_json(policy_file, fleet, c
     assert "actual: out of quota" in text
     assert " 0% left" in ranking.default.status_text
     assert "actual: under quota" in text and "pace 40%" in text
-    assert RULE in text
+    if caller == "session":
+        assert RULE in text
+    else:
+        assert RULE not in text
     assert "Reset: b, c have reset available (config); actual usage remains displayed." in text
     data = ranking.to_json()
     assert data["reset_ids"] == ["b", "c"]

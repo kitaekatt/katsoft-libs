@@ -25,7 +25,7 @@ from llm_kit.registry.model_endpoints import HARNESS_KIND, TRANSPORT_KIND, Endpo
 # Literals captured from the declaration module BEFORE the allow filter existed
 # (commit a82c0b45), for the declaration built by ``_baseline_entries``.
 PRE_RENDER = (
-    'Declared models (ordered by pace): choose one; default is marked.\n'
+    'Declared models, ranked by usage headroom: dispatch to [default].\n'
     '  qwen   transport/openai-compat n/a (unpaced)   [default]\n'
     '  sol    codex          n/a (unpaced)\n'
     '  opus   claude/claude-cli n/a (unpaced)\n'
@@ -335,10 +335,10 @@ def test_switched_off_ids_empty_without_allow():
 # --------------------------------------------------------------------------
 
 
-def _no_filter_work(spy):
-    assert spy.classified == []
+def _assert_usage_classification(spy, expected_ids, expected_probes):
+    assert spy.classified == expected_ids
     assert spy.normalized == 0
-    assert spy.probes == []
+    assert [harnesses for harnesses, _cwd in spy.probes] == expected_probes
 
 
 def test_allow_none_byte_identical(spy):
@@ -351,7 +351,7 @@ def test_allow_none_byte_identical(spy):
         describe(["qwen", "sol", "ghost"], entries, exclude=["qwen", "sol"])
     assert str(caught.value) == PRE_FLOOR_STR
     assert caught.value.to_json() == PRE_FLOOR_TO_JSON
-    _no_filter_work(spy)
+    _assert_usage_classification(spy, BASELINE, [["codex"], ["claude"]])
 
 
 def test_allow_none_ignores_supplied_harness_auth(spy):
@@ -360,7 +360,7 @@ def test_allow_none_ignores_supplied_harness_auth(spy):
     ranking = describe(BASELINE, entries, harness_auth=auth)
     assert ranking.render() == PRE_RENDER
     assert ranking.to_json() == PRE_TO_JSON
-    _no_filter_work(spy)
+    _assert_usage_classification(spy, BASELINE, [])
 
 
 def test_all_classes_allowed_matches_the_baseline_bytes(spy):
@@ -369,7 +369,7 @@ def test_all_classes_allowed_matches_the_baseline_bytes(spy):
     assert ranking.to_json() == PRE_TO_JSON
 
 
-def test_run_without_allow_does_no_classification(spy):
+def test_run_without_allow_classifies_for_usage_ranking(spy):
     entries = {"qwen": T("qwen"), "opus": H("opus")}
     backend = _Scripted("openrouter", [_response()])
     result = d.run(
@@ -378,7 +378,7 @@ def test_run_without_allow_does_no_classification(spy):
         reachability_cache=reach(entries),
     )
     assert result.status == d.RUN_COMPLETED
-    _no_filter_work(spy)
+    _assert_usage_classification(spy, ["qwen", "opus"], [["claude"]])
 
 
 # --------------------------------------------------------------------------

@@ -153,6 +153,16 @@ def reachable(monkeypatch):
             h.lower(): cost.HarnessAuth(cost.SUBSCRIPTION, "fixture subscription") for h in harnesses
         },
     )
+    from llm_kit.registry.conserve import Budget, STATUS_NO_DATA
+
+    monkeypatch.setattr(
+        decl, "pinned_evaluate",
+        lambda _name, spec, _harness: Budget(STATUS_NO_DATA, spec.pool, "fixture no reading"),
+    )
+    monkeypatch.setattr(
+        decl, "_fresh_reading",
+        lambda _name, spec, _harness: Budget(STATUS_NO_DATA, spec.pool, "fixture no reading"),
+    )
 
 
 def _backend(monkeypatch, backend: FakeBackend) -> None:
@@ -199,6 +209,10 @@ def test_models_describe_ok(env, reachable, tmp_path):
     req = write(tmp_path / "req.json", "{}")
     env("models_describe_ok", ["models", "describe", "--caller", "process", "--requirements", str(req),
                                "--json", "cl", "cdx"])
+
+
+def test_models_describe_session(env, reachable):
+    env("models_describe_session", ["models", "describe", "--caller", "session", "--json", "cl", "cdx"])
 
 
 def test_models_describe_requirements_mismatch(env, reachable, tmp_path):

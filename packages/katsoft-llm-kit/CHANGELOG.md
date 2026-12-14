@@ -2,6 +2,22 @@
 
 Each released version has one entry. The quality bar is in the repository's root `AGENTS.md`, "Quality bar". An entry records which bar lines pass for the pieces that version adds or changes.
 
+## 1.49.0
+
+Every caller's `describe` treats usage headroom as a binding route choice. Usable reset entries stay first. Among the remaining declaration blocks, unpaced local entries keep their positions; paced entries fill the other positions in descending pace, then unpaced subscription, metered, or unknown-cost entries remain in declaration order. A positive remaining reading about to reset outranks ordinary pace values while still rendering as "about to reset". Front-door groups move as a unit according to their declared entry.
+
+- The session rule dispatches to `[default]`. It permits another entry only for independence, a printed row constraint triggered by a fact about the unit, or a failed dispatch; every choice from a multi-entry declaration is announced with a required reason.
+- An omitted `conserve_usage` key remains distinct from explicit `false`. A Claude or Codex entry with verified subscription auth uses the harness `seven_day` pool for ranking and quota checks for every caller; observed halts propagate to omitted-key siblings on the same harness account. Explicit pool mappings remain unchanged.
+- Observed quota halts on omitted-key Claude or Codex entries now pin the inferred pool across CLI, dispatch, jobs, and seats paths.
+- Line 1: pass; no public names changed. The internal omission marker and ranking state are documented at their parsing and data boundaries.
+- Line 2: pass; package version is `1.49.0` and this entry records the behavior change.
+- Line 3: pass; `test_pace_binding.py` covers process and session default routes, local position, about-to-reset ordering, omitted versus explicit false, and shared-pool halt propagation. The full llm-kit suite passes.
+- Line 4: pass; only generic harness and routing behavior was added.
+- Line 5: pass; no example behavior changed.
+- Line 6: pass; no file format changed.
+- Line 7: pass; existing dispatch and registry pieces were updated before adoption.
+- Line 8: pass; the selection and shared-pool behaviors are asserted by the tests above; no new security policy was introduced.
+
 ## 1.48.0
 
 Claude and Codex count as subscription when their login is a subscription login.

@@ -290,7 +290,7 @@ def _cmd_record_halt(
     if entry is None:
         raise EndpointResolveError(f"unknown entry '{entry_id}'")
     result: dict[str, Any] = {"entry": entry_id, "kind": kind, "recorded": False}
-    spec = getattr(entry, "conserve_usage", None)
+    spec = usage_budget.effective_conserve_spec(entry)
     if spec is None:
         result["reason"] = "entry declares no conserve_usage; no verdict to record"
         _json(result)

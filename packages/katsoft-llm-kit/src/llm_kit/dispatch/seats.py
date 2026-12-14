@@ -20,7 +20,7 @@ from llm_kit.dispatch.reachability import (
     Reachability,
     check_many,
 )
-from llm_kit.dispatch.usage_budget import Budget, pinned_evaluate
+from llm_kit.dispatch.usage_budget import Budget, effective_conserve_spec, pinned_evaluate
 from llm_kit.registry.model_overrides import ModelOverride, load_model_overrides
 
 _BANDS = {1: "small", 2: "workhorse", 3: "strong", 4: "frontier"}
@@ -368,8 +368,9 @@ def discover_seats(
         # from a second reason, and the read would pin a verdict for the
         # session against a seat this session never had.
         budget = None
-        if reachability.status == STATUS_REACHABLE and entry.conserve_usage is not None:
-            budget = pinned_evaluate(entry.id, entry.conserve_usage, entry.harness)
+        spec = effective_conserve_spec(entry)
+        if reachability.status == STATUS_REACHABLE and spec is not None:
+            budget = pinned_evaluate(entry.id, spec, entry.harness)
         candidate = _candidate_record(entry, relation, reachability, budget, policy)
         if reachability.status == STATUS_REACHABLE:
             # A spent pool DISABLES the seat; being merely behind pace does

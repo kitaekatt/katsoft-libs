@@ -40,7 +40,6 @@
         "scope": null
       },
       "default": "cl",
-      "reset_ids": [],
       "rendered_entries": [
         {
           "cost": {
@@ -58,14 +57,14 @@
           "kind": "harness",
           "model": "opus",
           "pace": null,
-          "pace_note": "n/a (unpaced)",
+          "pace_note": "n/a (no reading)",
           "reachability": "reachable",
           "reset_mode": false,
           "resets_at": "<t>",
           "resolved": true,
           "shares_quota_with": [],
           "tier": 2,
-          "usability": null,
+          "usability": "no-data",
           "usable": true
         },
         {
@@ -84,17 +83,18 @@
           "kind": "harness",
           "model": "gpt-x",
           "pace": null,
-          "pace_note": "n/a (unpaced)",
+          "pace_note": "n/a (no reading)",
           "reachability": "reachable",
           "reset_mode": false,
           "resets_at": "<t>",
           "resolved": true,
           "shares_quota_with": [],
           "tier": 3,
-          "usability": null,
+          "usability": "no-data",
           "usable": true
         }
       ],
+      "reset_ids": [],
       "rule": "Rule: take the first usable entry of the ordered list (the default); a run is explainable from the declared list plus the logged pace readings.\nRe-select: only a classified halt (quota, rate limit, auth, insufficient credit, launch/transport) moves to the next usable entry; a quota or credit halt records the entry out of quota until its reset. A task error, schema-invalid output, or an unclassified timeout stays a failed attempt."
     }
   }

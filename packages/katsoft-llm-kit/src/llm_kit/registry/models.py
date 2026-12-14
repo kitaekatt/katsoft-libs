@@ -597,6 +597,16 @@ def _config_conserve(
     return _conserve_spec(ep, source="layered model config", entry_id=ep_name)
 
 
+def _config_conserve_fields(
+    ep_name: str, ep: Mapping[str, object]
+) -> tuple[Optional["ConserveSpec"], bool]:
+    """Keep an omitted usage key distinct from explicit false in the entry."""
+    spec = _config_conserve(ep_name, ep)
+    if spec is not None and spec.implicit:
+        return None, True
+    return spec, False
+
+
 def _config_frontdoor(
     ep_name: str, ep: Mapping[str, object], notes: Optional[list[str]] = None
 ) -> bool:
@@ -655,6 +665,7 @@ def _config_model_entry(
 
     if kind == HARNESS_KIND:
         tier, family = _config_classification(ep_name, ep)
+        conserve_spec, conserve_omitted = _config_conserve_fields(ep_name, ep)
         return EndpointEntry(
             id=ep_name,
             base_url=None,
@@ -665,7 +676,8 @@ def _config_model_entry(
             effort=_config_optional_str(ep_name, ep, kind=kind, key="effort"),
             tier=tier,
             family=family,
-            conserve_usage=_config_conserve(ep_name, ep),
+            conserve_usage=conserve_spec,
+            conserve_usage_omitted=conserve_omitted,
             endpoint=parse_harness_endpoint(
                 ep,
                 source="layered model config",
@@ -682,6 +694,7 @@ def _config_model_entry(
     # consumer; key_file only matters where a key is actually resolved.
     tier, family = _config_classification(ep_name, ep)
     effort_style, effort_style_declared = _config_effort_style(ep_name, ep, notes)
+    conserve_spec, conserve_omitted = _config_conserve_fields(ep_name, ep)
     return EndpointEntry(
         id=ep_name,
         base_url=_config_required_str(ep_name, ep, kind=kind, key="base_url"),
@@ -694,7 +707,8 @@ def _config_model_entry(
         kind=kind,
         tier=tier,
         family=family,
-        conserve_usage=_config_conserve(ep_name, ep),
+        conserve_usage=conserve_spec,
+        conserve_usage_omitted=conserve_omitted,
         frontdoor=_config_frontdoor(ep_name, ep, notes),
         billing_mode=_config_billing_mode(ep_name, ep, notes),
         billing_owner=parse_billing_owner(

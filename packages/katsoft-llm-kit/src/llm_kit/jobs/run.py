@@ -2163,7 +2163,7 @@ def _record_quota_halt(job: Job, endpoint: str, exc: BaseException) -> None:
     entries = _models.discover_model_entries(
         project_root=str(job.declared_directory)
     )
-    spec = getattr(entries.get(endpoint), "conserve_usage", None)
+    spec = _usage_budget.effective_conserve_spec(entries.get(endpoint))
     if spec is None:
         return
     _usage_budget.record_observed_halt(

@@ -319,6 +319,28 @@ def quota_pool_key(harness: Optional[str], spec: Optional[ConserveSpec]) -> Opti
     return (key, spec.pool, spec.display_name)
 
 
+def effective_conserve_spec(entry: Any) -> Optional[ConserveSpec]:
+    """Return an endpoint-like object's declared or implied usage pool.
+
+    Explicit ``conserve_usage`` always wins. An omitted key implies the
+    seven-day pool only for Claude and Codex harness entries; other entries
+    and explicit ``false`` have no effective spec. Returns a ``ConserveSpec``
+    or ``None`` and does not raise. Callers deciding ranking eligibility must
+    separately apply their subscription-auth policy.
+    """
+    spec = getattr(entry, "conserve_usage", None)
+    if spec is not None:
+        return spec
+    harness = str(getattr(entry, "harness", "") or "").strip().lower()
+    if (
+        getattr(entry, "conserve_usage_omitted", False)
+        and getattr(entry, "kind", None) == "harness"
+        and harness in {"claude", "codex"}
+    ):
+        return ConserveSpec(pool=POOL_SEVEN_DAY)
+    return None
+
+
 def _pool_siblings(
     entry_id: str, spec: ConserveSpec, entries: Mapping[str, Any]
 ) -> List[Tuple[str, ConserveSpec]]:
@@ -329,7 +351,7 @@ def _pool_siblings(
         return []
     siblings = []
     for name, entry in entries.items():
-        other = getattr(entry, "conserve_usage", None)
+        other = effective_conserve_spec(entry)
         if name != entry_id and other is not None and quota_pool_key(
             getattr(entry, "harness", None), other
         ) == key:

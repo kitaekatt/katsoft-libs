@@ -328,9 +328,8 @@ def test_members_pass_the_filters_themselves(probes):
     assert excluded == {"door": "excluded", "m1": "excluded", "m2": "usable", "cloud": "usable"}
 
 
-def test_pace_never_reorders_across_a_group_boundary(probes, monkeypatch):
-    """Cross-check 1: a paced member cannot overtake its front door's block, nor a
-    later declared entry overtake a member; declared entries still pace-sort."""
+def test_pace_moves_a_frontdoor_group_as_one_declared_block(probes, monkeypatch):
+    """Pace ranks declared blocks; members stay together in routing order."""
     probes.down = {"door"}
     spec = ConserveSpec(pool="seven_day")
     entries = fleet(m2=member("m2", 2, spec=spec), opus=harness("opus", spec=spec),
@@ -341,8 +340,7 @@ def test_pace_never_reorders_across_a_group_boundary(probes, monkeypatch):
     monkeypatch.setattr(d, "_fresh_reading", lambda name, spec, harness: SimpleNamespace(
         remaining=paces[name] * 0.5, window_remaining=0.5))
     ranking = d.describe(["door", "opus", "sonnet"], entries=entries, caller="process")
-    # Without blocks the global pace sort would move opus/sonnet into m2's slot.
-    assert [e.id for e in ranking.rendered_entries] == ["door", "m1", "m2", "cloud", "sonnet", "opus"]
+    assert [e.id for e in ranking.rendered_entries] == ["sonnet", "opus", "door", "m1", "m2", "cloud"]
 
 
 def test_floor_itemises_expanded_members_via_the_front_door(probes):

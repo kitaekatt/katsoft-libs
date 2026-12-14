@@ -23,13 +23,14 @@ Three surfaces, kept apart:
   :class:`NoUsableRoutingTarget`, which itemises EVERY declared entry and its
   disposition in declaration order. That is where a typo surfaces.
 
-Usable reset entries come first in declaration order. Among the rest,
-ordering is one rule for every caller (:func:`order_by_pace`): entries with a
-pace reading are re-sorted by pace, highest first, among their own working
-positions; entries without one keep their places; ties keep declaration
-order. The first usable entry of the ordered list is the default. An
-unattended caller takes it. With usable reset entries, a session caller chooses
-one of them unless independence or a failed dispatch requires another entry.
+Usable reset entries come first in declaration order. Unpaced local entries
+keep their positions; paced entries fill the other positions by highest pace,
+followed by unpaced subscription, metered, or unknown-cost entries in
+declaration order. An about-to-reset reading outranks ordinary pace values
+while its display stays "about to reset". This ordering applies to every
+caller. The first usable entry is the default. A session caller dispatches to
+that entry; only independence, a row constraint, or a failed dispatch permits
+the first remaining eligible entry in ranked order.
 
 A ``frontdoor: true`` entry stands for its routing group (R39): when the front
 door is not usable, its group members follow it in ``routing.order``, each
@@ -107,9 +108,9 @@ from llm_kit.dispatch.usage_budget import (
     STATUS_NO_DATA,
     STATUS_OUT_OF_QUOTA,
     STATUS_UNDER_QUOTA,
-    POOL_SEVEN_DAY,
     Budget,
     ConserveSpec,
+    effective_conserve_spec,
     evaluate,
     pinned_evaluate,
     quota_pool_key,
@@ -169,10 +170,16 @@ _REQUIRED_EXECUTION_SCHEMA = "plugins-kit.execution-event/v1"
 _USAGE_KEYWORDS = ("input_tokens", "output_tokens", "cache_hit_tokens", "total_tokens")
 
 RULE_CHOICE_SESSION = (
-    "Rule: any usable entry may be chosen; the default applies only when you "
-    "have no preference. Announce every choice from a multi-entry declaration: "
-    '"route: <unit> -> <entry>; <reason>", reason one of default, higher pace, '
-    "independence, <prior entry> failed: <kind>, or your own clause."
+    "Rule: dispatch to the [default] entry, the first usable entry in this "
+    "ranked order. Take another entry only for a named exception, and then "
+    "take the first remaining eligible entry in ranked order: independence "
+    "(the default is the author of the work under review), a row constraint "
+    "(quote the printed clause and the fact about this unit that triggers it; "
+    "a preference for a faster or stronger model is not a constraint), or the "
+    "default's dispatch failed (Re-select). Announce every choice from a "
+    'multi-entry declaration: "route: <unit> -> <entry>; <reason>", reason '
+    "one of default, independence, row constraint: <clause>, <prior entry> "
+    "failed: <kind>."
 )
 RULE_CHOICE_PROCESS = (
     "Rule: take the first usable entry of the ordered list (the default); a run "
@@ -210,8 +217,9 @@ RULE_TRIGGER_PROCESS = (
     "schema-invalid output, or an unclassified timeout stays a failed attempt."
 )
 RULE_INDEPENDENCE = (
-    "Independence: prefer a non-author entry; the author may review when no "
-    "other usable entry exists, and says so."
+    "Independence exception: when the [default] entry is the author of the "
+    "work under review, take the first remaining eligible non-author entry "
+    "in ranked order and report reason independence."
 )
 
 
@@ -283,37 +291,14 @@ def check_registry_entry(entry_id: str, merged: Any) -> Optional[str]:
     return None
 
 
-def order_by_pace(
-    items: Sequence[Any], *, pace: Optional[Callable[[Any], Optional[float]]] = None
-) -> List[Any]:
-    """Apply D5's one ordering rule. Pure; returns a new list.
-
-    Items with a pace are re-sorted by pace, highest first, among the
-    positions paced items occupy; items without a pace keep their positions;
-    ties keep the input (declaration) order.
-    """
-    read = pace or (lambda item: getattr(item, "pace", None))
-    ordered = list(items)
-    paced_slots = [index for index, item in enumerate(ordered) if read(item) is not None]
-    paced = sorted(
-        (ordered[index] for index in paced_slots),
-        key=lambda item: -float(read(item)),  # sorted() is stable: ties keep order
-    )
-    for slot, item in zip(paced_slots, paced):
-        ordered[slot] = item
-    return ordered
-
-
 def _order_blocks(states: Sequence[Any]) -> List[Any]:
-    """Usable resets first; pace-order the remaining declaration blocks.
+    """Put usable resets first, then rank declaration blocks by usage headroom.
 
     A block is one declared entry plus the front-door group members expanded
-    after it (all share its ``declared_index``). Blocks move by the pace of
-    their declared entry; inside a block the members keep their walk order
-    (``routing.order``), so a paced member can never overtake its front door
-    or a later declared entry. ``states`` arrive in slot order. Without a
-    front door every block is one entry. Reset members take priority over
-    ordinary member order; removing them leaves the remaining blocks intact.
+    after it (all share its ``declared_index``). Blocks move by the pace and
+    cost class of their declared entry; inside a block the members keep their
+    walk order (``routing.order``). Unpaced local blocks keep their positions;
+    about-to-reset readings outrank all others.
     """
     resets = [state for state in states if state.reset_mode and state.usable]
     blocks: Dict[int, List[Any]] = {}
@@ -321,12 +306,24 @@ def _order_blocks(states: Sequence[Any]) -> List[Any]:
         if state.reset_mode and state.usable:
             continue
         blocks.setdefault(state.declared_index, []).append(state)
-    declared_blocks = [blocks[index] for index in sorted(blocks)]
-    ordered_blocks = order_by_pace(
-        declared_blocks,
-        pace=lambda block: block[0].pace if block[0].via is None else None,
+    remaining = [blocks[index] for index in sorted(blocks)]
+    movable_slots = [index for index, block in enumerate(remaining) if not (
+        block[0].pace is None and block[0].pace_note != "about to reset"
+        and block[0].ranking_cost_class == _cost.LOCAL
+    )]
+    ranked = sorted(
+        (remaining[index] for index in movable_slots),
+        key=lambda block: (
+            0,
+            -(float("inf") if block[0].pace_note == "about to reset" else block[0].pace),
+            block[0].declared_index,
+        ) if block[0].pace is not None or block[0].pace_note == "about to reset" else (
+            1, 0.0, block[0].declared_index
+        ),
     )
-    return resets + [state for block in ordered_blocks for state in block]
+    for slot, block in zip(movable_slots, ranked):
+        remaining[slot] = block
+    return resets + [state for block in remaining for state in block]
 
 
 def _format_reset(resets_at: Optional[int]) -> str:
@@ -424,6 +421,7 @@ class EntryState:
     reset_mode: bool = False
     observed_halt: bool = False
     actual_resets_at: Optional[int] = None
+    ranking_cost_class: Optional[str] = field(default=None, repr=False, compare=False)
 
     @property
     def status_text(self) -> str:
@@ -600,7 +598,7 @@ class Ranking:
         width = max(len(entry.id) for entry in self.rendered_entries)
         # The header names no ids: a hidden entry must not appear anywhere in
         # the render (direction 17); the floor is where hidden ids surface.
-        lines = ["Declared models (ordered by pace): choose one; default is marked."]
+        lines = ["Declared models, ranked by usage headroom: dispatch to [default]."]
         for entry in self.rendered_entries:
             if entry.kind == TRANSPORT_KIND:
                 how = f"transport/{entry.drive}"
@@ -692,7 +690,9 @@ def _pace(fresh: Optional[Budget]) -> "tuple[Optional[float], str]":
     if fresh.remaining is None or fresh.window_remaining is None:
         return None, "n/a (no reading)"
     if fresh.window_remaining < _ABOUT_TO_RESET:
-        return None, "about to reset"
+        if fresh.remaining > 0.0:
+            return None, "about to reset"
+        return 0.0, ""
     if fresh.remaining <= 0.0:
         return 0.0, ""
     return fresh.remaining / fresh.window_remaining, ""
@@ -933,7 +933,9 @@ def describe(
         allow_set: Optional[frozenset] = frozenset(consent_policy.allowed)
     else:
         allow_set = _cost.normalize_allow(allow) if allow is not None else None
-    classifying = discovery or allow_set is not None
+    # Usage ranking needs subscription versus metered classification for every
+    # caller. Harness auth remains lazy and is read only when classification needs it.
+    classifying = True
     auth: Optional[Mapping[str, Any]] = None
     if classifying:
         auth = harness_auth
@@ -1050,9 +1052,9 @@ def describe(
             settle(DISPOSITION_UNROUTABLE, f"harness {harness!r} has no completion backend")
             return
         verdict = None
+        if classifying and isinstance(auth, _LazyHarnessAuth) and kind == HARNESS_KIND:
+            auth.ensure((harness or "").lower())
         if classifying:
-            if isinstance(auth, _LazyHarnessAuth) and kind == HARNESS_KIND:
-                auth.ensure((harness or "").lower())
             verdict = _cost.classify(merged, entries=entries, harness_auth=auth)
             if allow_set is not None and verdict.cost_class not in allow_set:
                 detail = f"{verdict.cost_class} not allowed: {verdict.reason}"
@@ -1079,13 +1081,16 @@ def describe(
             if record is None or not matcher(record, requirements):
                 settle(DISPOSITION_REQUIREMENTS_MISMATCH, f"adapter {adapter!r}")
                 return
-        spec = getattr(merged, "conserve_usage", None)
+        spec = effective_conserve_spec(merged)
+        if verdict is None or verdict.cost_class != _cost.SUBSCRIPTION:
+            spec = getattr(merged, "conserve_usage", None)
         pinned = pinned_evaluate(name, spec, harness) if spec is not None else None
         candidate = {
             "pos": pos, "index": index, "via": via, "name": name, "merged": merged,
             "kind": kind, "harness": harness, "backend_name": backend_name, "spec": spec,
             "pinned": pinned, "model": getattr(merged, "model", None) or getattr(selection, "model", None),
             "verdict": verdict,
+            "cost_class": verdict.cost_class if verdict is not None else None,
             "policy": policy,
         }
         if not policy.budget_usable(pinned):
@@ -1186,6 +1191,7 @@ def describe(
             reset_mode=policy.reset_mode,
             observed_halt=pinned.observed_halt if pinned is not None else False,
             actual_resets_at=fresh.resets_at if policy.reset_mode and fresh is not None else None,
+            ranking_cost_class=c["cost_class"],
             **costed,
         ))
 
@@ -1222,11 +1228,11 @@ def describe(
         ),
         expanded_names=expanded_names,
     )
-    if any(state.reset_mode and state.usable for state in finished):
+    if caller == CALLER_SESSION and any(state.reset_mode and state.usable for state in finished):
         lines = ranking_fields["rule"].splitlines()
-        lines[0] = (
-            "Rule: choose a usable reset entry from this declaration; choose another only for "
-            "independence or after a failed dispatch, and announce why."
+        lines[0] = lines[0].replace(
+            "dispatch to the [default] entry, the first usable entry in this ranked order.",
+            "dispatch to the first usable reset entry in ranked order.",
         )
         ranking_fields["rule"] = "\n".join(lines)
     if discovery or consent_policy is not None:
@@ -1768,7 +1774,7 @@ def run(
                     from llm_kit.registry.models import discover_model_entries  # noqa: PLC0415
 
                     registry = discover_model_entries(project_root=root)
-                spec = getattr(registry.get(chosen.id), "conserve_usage", None)
+                spec = effective_conserve_spec(registry.get(chosen.id))
                 if spec is not None:
                     # entries: the halt spends every entry sharing this pool.
                     record_observed_halt(
@@ -1864,6 +1870,5 @@ __all__ = [
     "check_registry_entry",
     "describe",
     "fallthrough_reason",
-    "order_by_pace",
     "run",
 ]
