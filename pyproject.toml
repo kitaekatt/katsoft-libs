@@ -12,6 +12,6 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = ["--dist=worksteal"]
+addopts = ["--dist=worksteal", "-n", "auto"]
 pythonpath = ["packages/katsoft-llm-kit/src", "packages/katsoft-contracts/src"]
 markers = ["live_claude: runs the real claude CLI; skipped unless LLM_KIT_LIVE_CLAUDE=1 (tests/llm-kit/live)"]
