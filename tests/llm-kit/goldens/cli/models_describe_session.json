@@ -57,7 +57,7 @@
           "pace": null,
           "pace_note": "n/a (no reading)",
           "reachability": "reachable",
-          "reset_mode": false,
+          "reserve": 0,
           "resets_at": "<t>",
           "resolved": true,
           "shares_quota_with": [],
@@ -83,7 +83,7 @@
           "pace": null,
           "pace_note": "n/a (no reading)",
           "reachability": "reachable",
-          "reset_mode": false,
+          "reserve": 0,
           "resets_at": "<t>",
           "resolved": true,
           "shares_quota_with": [],
@@ -92,7 +92,6 @@
           "usable": true
         }
       ],
-      "reset_ids": [],
       "rule": "Rule: dispatch to the [default] entry, the first usable entry in this ranked order. Take another entry only for a named exception, and then take the first remaining eligible entry in ranked order: independence (the default is the author of the work under review), a row constraint (quote the printed clause and the fact about this unit that triggers it; a preference for a faster or stronger model is not a constraint), or the default's dispatch failed (Re-select). Announce every choice from a multi-entry declaration: \"route: <unit> -> <entry>; <reason>\", reason one of default, independence, row constraint: <clause>, <prior entry> failed: <kind>.\nRe-select: any dispatch failure the launch-correction rule does not explain -- a non-zero exit, an Agent-tool error, a launch that produced no output -- moves to another usable entry; announce it with the failure kind (a classified marker, else \"unexplained exit\"). A schema-invalid or wrong result from a run that exited 0 is a task failure, not a trigger. Before re-selecting a unit that may have written, reset its workspace to its launch state or re-run it in a fresh worktree; read-only review lanes skip this step. A quota or credit halt (a usage-limit or out-of-credits error) is written back first: run `~/.claude/plugins/data/plugins-kit/llm-kit/.venv/bin/llm-kit models record-halt <entry>` before re-selecting or re-running describe with --exclude, so every later render in this session shows that entry out of quota."
     }
   }

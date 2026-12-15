@@ -167,7 +167,7 @@ IMPORT_ALLOWLIST: dict[str, list[tuple[str, str]]] = {
 _CLAUDE_HOME = "legacy ~/.claude location kept as a fallback until the libraries own a harness-neutral data root"
 PATH_ALLOWLIST: dict[str, list[tuple[str, str]]] = {
     "katsoft-llm-kit/src/llm_kit/adapters/usage_sources.py": [
-        ('Path.home() / ".claude" / "plugins"', _CLAUDE_HOME + " (usage data dir)"),
+        ('/ ".claude" / "plugins"', _CLAUDE_HOME + " (usage data dir)"),
     ],
     "katsoft-llm-kit/src/llm_kit/bootstrap_guard.py": [
         ('/ ".claude" / "plugins"', _CLAUDE_HOME + " (bootstrap provisioning probe)"),

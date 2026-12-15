@@ -1,17 +1,19 @@
 {
   "policy": {
-    "harnesses": {"codex": {"reset_mode": true}},
+    "harnesses": {"codex": {"reserve": 10}},
     "models": {"c": {"disabled": true}}
   },
   "seats": [
-    {"endpoint": "top", "relation": "UP", "tier": 4, "harness": "claude", "status": "available"},
-    {"endpoint": "a", "relation": "UP", "tier": 3, "harness": "claude", "status": "available"},
-    {"endpoint": "c", "relation": "UP", "tier": 3, "harness": "codex", "status": "under-quota"},
-    {"endpoint": "peer", "relation": "BESIDE", "tier": 2, "harness": "codex", "status": "under-quota"}
+    {"endpoint": "top", "relation": "UP", "tier": 4, "harness": "claude", "remaining": 0.9, "window_remaining": 0.5},
+    {"endpoint": "a", "relation": "UP", "tier": 3, "harness": "claude", "remaining": 0.9, "window_remaining": 0.5},
+    {"endpoint": "b", "relation": "UP", "tier": 3, "harness": "codex", "remaining": 0.0, "window_remaining": 0.5},
+    {"endpoint": "c", "relation": "UP", "tier": 3, "harness": "codex", "remaining": 0.2, "window_remaining": 0.5},
+    {"endpoint": "peer", "relation": "BESIDE", "tier": 2, "harness": "codex", "remaining": 0.2, "window_remaining": 0.5}
   ],
-  "out_of_quota": [
-    {"endpoint": "b", "relation": "UP", "tier": 3, "harness": "codex", "status": "out-of-quota"}
-  ],
-  "expected": {"seats": ["top", "b", "a", "peer"], "disabled": ["c"], "reset_endpoints": ["b", "peer"], "out_of_quota": []},
-  "all_reset_expected": {"seats": ["top", "c", "b", "a", "peer"], "disabled": [], "reset_endpoints": ["b", "c", "peer"], "out_of_quota": []}
+  "expected": {"seats": ["top", "a", "peer"], "disabled": ["c"], "out_of_quota": ["b"]},
+  "all_expected": {"seats": ["top", "a", "c", "peer"], "disabled": [], "out_of_quota": ["b"]},
+  "held": {
+    "reserve": 40,
+    "expected": {"seats": ["top", "a"], "out_of_quota": ["b", "c", "peer"]}
+  }
 }

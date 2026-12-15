@@ -23,31 +23,32 @@ Three surfaces, kept apart:
   :class:`NoUsableRoutingTarget`, which itemises EVERY declared entry and its
   disposition in declaration order. That is where a typo surfaces.
 
-Usable reset entries come first in declaration order. Unpaced local entries
-keep their positions; paced entries fill the other positions by highest pace,
-followed by unpaced subscription, metered, or unknown-cost entries in
-declaration order. An about-to-reset reading outranks ordinary pace values
-while its display stays "about to reset". This ordering applies to every
-caller. The first usable entry is the default. A session caller dispatches to
-that entry; only independence, a row constraint, or a failed dispatch permits
-the first remaining eligible entry in ranked order.
+Unpaced local entries keep their positions; paced entries fill the other
+positions by highest pace, followed by unpaced subscription, metered, or
+unknown-cost entries in declaration order. An about-to-reset reading outranks
+ordinary pace values while its display stays "about to reset". This ordering
+applies to every caller. The first usable entry is the default. A session
+caller dispatches to that entry; only independence, a row constraint, or a
+failed dispatch permits the first remaining eligible entry in ranked order.
 
 A ``frontdoor: true`` entry stands for its routing group (R39): when the front
 door is not usable, its group members follow it in ``routing.order``, each
 classified like a declared entry and marked ``via`` the front door, and pace
-never reorders a member across its group's boundary. Explicit reset priority
-also applies to expanded members, before this ordinary group ordering.
-A failed call moves its
+never reorders a member across its group's boundary. A failed call moves its
 unit on (R40, R41) only for the reasons :func:`fallthrough_reason` names; the
 callers that own their call share :class:`Reselector` and
 :func:`call_with_fallthrough` for it.
 
-``pace = remaining / window_remaining``: 100% is exactly on pace. The number
+``pace = effective_left / window_left``: 100% is exactly on pace. The number
 comes from an UNPINNED read at render time, while the status, ``usable`` and
 the default come from the session-pinned verdict
 (:func:`~.usage_budget.pinned_evaluate`).
-Reset policy bypasses measured or pinned exhaustion, preserving fresh actual
-readings. An observed dispatch halt still blocks it until the recorded reset.
+
+A user ``reserve`` R (percent, from the model-overrides file) holds back R
+points of every usage window of a paced entry: ``effective_left = left - R``.
+Pace and usability use the effective share, so the window closest to running
+out after the reserve binds. An entry whose effective share is zero is not
+usable and renders as held by the reserve. Unpaced entries ignore it.
 """
 
 from __future__ import annotations
@@ -292,7 +293,7 @@ def check_registry_entry(entry_id: str, merged: Any) -> Optional[str]:
 
 
 def _order_blocks(states: Sequence[Any]) -> List[Any]:
-    """Put usable resets first, then rank declaration blocks by usage headroom.
+    """Rank declaration blocks by usage headroom.
 
     A block is one declared entry plus the front-door group members expanded
     after it (all share its ``declared_index``). Blocks move by the pace and
@@ -300,11 +301,8 @@ def _order_blocks(states: Sequence[Any]) -> List[Any]:
     walk order (``routing.order``). Unpaced local blocks keep their positions;
     about-to-reset readings outrank all others.
     """
-    resets = [state for state in states if state.reset_mode and state.usable]
     blocks: Dict[int, List[Any]] = {}
     for state in states:
-        if state.reset_mode and state.usable:
-            continue
         blocks.setdefault(state.declared_index, []).append(state)
     remaining = [blocks[index] for index in sorted(blocks)]
     movable_slots = [index for index, block in enumerate(remaining) if not (
@@ -323,7 +321,7 @@ def _order_blocks(states: Sequence[Any]) -> List[Any]:
     )
     for slot, block in zip(movable_slots, ranked):
         remaining[slot] = block
-    return resets + [state for block in remaining for state in block]
+    return [state for block in remaining for state in block]
 
 
 def _format_reset(resets_at: Optional[int]) -> str:
@@ -337,8 +335,8 @@ class Disposition:
     """Classification of an id at a declaration index, including its reason.
 
     Inputs are the id, index, disposition and optional diagnostic fields.
-    ``disabled`` and ``reset_mode`` report effective user policy. Constructing
-    this record performs no checks or I/O; to_json returns JSON data.
+    ``disabled`` and ``reserve`` (percent) report effective user policy.
+    Constructing this record performs no checks or I/O; to_json returns JSON data.
     Floors and the separate disabled/switched-off lists expose these records.
 
     ``via`` is set on a front-door group member that :func:`describe` added
@@ -354,7 +352,7 @@ class Disposition:
     cost_class: Optional[str] = None
     via: Optional[str] = None
     disabled: bool = False
-    reset_mode: bool = False
+    reserve: float = 0
 
     def describe_line(self) -> str:
         text = self.disposition
@@ -371,7 +369,7 @@ class Disposition:
             "detail": self.detail,
             "resets_at": self.resets_at,
             "disabled": self.disabled,
-            "reset_mode": self.reset_mode,
+            "reserve": self.reserve,
         }
         if self.cost_class is not None:
             data["cost_class"] = self.cost_class
@@ -387,10 +385,10 @@ class EntryState:
     ``via`` names the front-door entry a group member was expanded from (R39);
     None for a declared entry.
     Inputs are the resolved endpoint, probe, budget and policy fields below.
-    ``reset_mode`` preserves measured status while bypassing quota eligibility;
-    ``observed_halt`` still blocks selection. ``status_text`` labels actual
-    readings; ``actual_resets_at`` keeps their reset time separate from the
-    pinned halt's ``resets_at``. ``to_json`` returns the state. Construction performs no I/O
+    ``reserve`` is the user's held-back percent of every window; ``remaining``
+    is the actual share left and ``pace`` already counts the reserve.
+    ``observed_halt`` marks a dispatch failure. ``status_text`` shows both
+    numbers. ``to_json`` returns the state. Construction performs no I/O
     or validation and raises no configuration errors.
     """
 
@@ -418,30 +416,27 @@ class EntryState:
     reachability_detail: str = ""
     via: Optional[str] = None
     disabled: bool = False
-    reset_mode: bool = False
+    reserve: float = 0
     observed_halt: bool = False
-    actual_resets_at: Optional[int] = None
     ranking_cost_class: Optional[str] = field(default=None, repr=False, compare=False)
 
     @property
-    def status_text(self) -> str:
-        actual = self._actual_status_text()
-        if self.reset_mode:
-            if self.remaining is not None and (self.pace is None or self.usability == STATUS_OUT_OF_QUOTA):
-                actual += f"  {self.remaining * 100:.0f}% left"
-            text = f"reset available (config); actual: {actual}"
-            if self.observed_halt:
-                text += f"; blocked by observed quota/credit halt until {_format_reset(self.resets_at)}"
-            if self.reachability == STATUS_UNREACHABLE:
-                text = f"unreachable ({self.reachability_detail}); {text}"
-            return text
-        return actual
+    def held_by_reserve(self) -> bool:
+        """True when real quota is left but the reserve holds all of it back."""
+        return (
+            self.usability == STATUS_OUT_OF_QUOTA
+            and self.reserve > 0
+            and (self.remaining or 0.0) > 0.0
+        )
 
-    def _actual_status_text(self) -> str:
+    @property
+    def status_text(self) -> str:
         if self.usability == STATUS_OUT_OF_QUOTA:
-            reset = self.actual_resets_at if self.reset_mode else self.resets_at
-            return f"out of quota until {_format_reset(reset)}"
-        if self.reachability == STATUS_UNREACHABLE and not self.reset_mode:
+            text = f"out of quota until {_format_reset(self.resets_at)}"
+            if self.held_by_reserve:
+                text += f" (reserved: {self.reserve:g}% held, {self.remaining * 100:.0f}% left)"
+            return text
+        if self.reachability == STATUS_UNREACHABLE:
             return f"unreachable ({self.reachability_detail})" if self.reachability_detail else "unreachable"
         if self.usability is None:
             return "n/a (unpaced)"
@@ -451,10 +446,10 @@ class EntryState:
             STATUS_NO_DATA: "n/a",
         }.get(self.usability, self.usability)
         if self.pace is not None and self.remaining is not None and self.window_remaining is not None:
-            return (
-                f"{label}  {self.remaining * 100:.0f}% left, "
-                f"{self.window_remaining * 100:.0f}% of window   pace {self.pace * 100:.0f}%"
-            )
+            left = f"{self.remaining * 100:.0f}% left"
+            if self.reserve > 0:
+                left += f" ({self.reserve:g}% reserved)"
+            return f"{label}  {left}, {self.window_remaining * 100:.0f}% of window   pace {self.pace * 100:.0f}%"
         if self.pace_note:
             return f"{label}  {self.pace_note}"
         return label
@@ -480,11 +475,10 @@ class EntryState:
             "default": self.default,
             "is_self": self.is_self,
             "disabled": self.disabled,
-            "reset_mode": self.reset_mode,
+            "reserve": self.reserve,
         }
-        if self.reset_mode:
-            data.update(remaining=self.remaining, window_remaining=self.window_remaining,
-                        actual_resets_at=self.actual_resets_at)
+        if self.reserve > 0:
+            data.update(remaining=self.remaining, window_remaining=self.window_remaining)
         if self.observed_halt:
             data["observed_halt"] = True
         if self.via is not None:
@@ -568,9 +562,9 @@ class Ranking:
     from it.
 
     Inputs are the classified records and rule from describe(). ``disabled``
-    holds config exclusions; ``reset_ids`` names usable resets. Rendering and
-    JSON conversion perform no I/O. Construct through describe(), which raises
-    NoUsableRoutingTarget rather than returning an empty ranking.
+    holds config exclusions. Rendering and JSON conversion perform no I/O.
+    Construct through describe(), which raises NoUsableRoutingTarget rather
+    than returning an empty ranking.
     """
 
     names: tuple = field(repr=False)
@@ -583,12 +577,6 @@ class Ranking:
     switched_off: tuple = field(default=(), repr=False)
     expanded_names: tuple = field(default=(), repr=False)
     disabled: tuple = field(default=(), repr=False)
-
-    @property
-    def reset_ids(self) -> tuple[str, ...]:
-        """Usable reset entries, in declaration order, including expanded members."""
-        return tuple(row.id for row in sorted(self.rendered_entries, key=lambda row: row.declared_index)
-                     if row.reset_mode and row.usable)
 
     @property
     def default(self) -> Optional[EntryState]:
@@ -625,8 +613,6 @@ class Ranking:
         if self.disabled:
             lines.append("Disabled: " + ", ".join(d.id for d in self.disabled) + " (config)")
         lines.extend(self._discovery_lines())
-        if self.reset_ids:
-            lines.append(f"Reset: {', '.join(self.reset_ids)} have reset available (config); actual usage remains displayed.")
         lines.append(self.rule)
         return "\n".join(lines)
 
@@ -644,7 +630,6 @@ class Ranking:
             "default": default.id if default is not None else None,
             "rendered_entries": [entry.to_json() for entry in self.rendered_entries],
             "rule": self.rule,
-            "reset_ids": list(self.reset_ids),
         }
         if self.disabled:
             data["disabled"] = [d.to_json() for d in self.disabled]
@@ -689,13 +674,16 @@ def _pace(fresh: Optional[Budget]) -> "tuple[Optional[float], str]":
         return None, "n/a (unpaced)"
     if fresh.remaining is None or fresh.window_remaining is None:
         return None, "n/a (no reading)"
+    # The reserve is already out of the effective share: a window it empties
+    # has no pace, and one about to reset still frees its quota.
+    effective = fresh.effective_remaining
     if fresh.window_remaining < _ABOUT_TO_RESET:
-        if fresh.remaining > 0.0:
+        if effective > 0.0:
             return None, "about to reset"
         return 0.0, ""
-    if fresh.remaining <= 0.0:
+    if effective <= 0.0:
         return 0.0, ""
-    return fresh.remaining / fresh.window_remaining, ""
+    return effective / fresh.window_remaining, ""
 
 
 def _call_factory(factory: Callable[..., Any], name: str, project_root: Optional[str]) -> Any:
@@ -824,8 +812,8 @@ def describe(
     """Classify, filter, apply user overrides, and default a declaration.
 
     The user model-overrides file is read on every call. Disabled entries join
-    exclusions before probes. Reset bypasses measured or pinned exhaustion,
-    with usable resets first in declaration order and actual readings labelled.
+    exclusions before probes. A ``reserve`` holds back that percent of every
+    usage window of a paced entry before pace and usability are computed.
     Reachability, requirements, consent, caller exclusions and observed quota
     halts still apply. Invalid overrides raise ValueError before any probe;
     other file read failures raise OSError. No policy file is created.
@@ -1001,7 +989,7 @@ def describe(
         ) -> None:
             dispositions[pos] = Disposition(
                 name, index, disposition, detail, resets_at, cost_class, via=via,
-                disabled=policy.disabled, reset_mode=policy.reset_mode,
+                disabled=policy.disabled, reserve=policy.reserve,
             )
 
         if name in excluded or policy.disabled:
@@ -1084,6 +1072,8 @@ def describe(
         spec = effective_conserve_spec(merged)
         if verdict is None or verdict.cost_class != _cost.SUBSCRIPTION:
             spec = getattr(merged, "conserve_usage", None)
+        if spec is not None and policy.reserve:
+            spec = replace(spec, reserve=policy.reserve)
         pinned = pinned_evaluate(name, spec, harness) if spec is not None else None
         candidate = {
             "pos": pos, "index": index, "via": via, "name": name, "merged": merged,
@@ -1154,13 +1144,15 @@ def describe(
         if not out_of_quota:
             if reach_status == STATUS_UNREACHABLE:
                 dispositions[pos] = Disposition(
-                    name, index, DISPOSITION_UNREACHABLE, reach.detail, via=c["via"], reset_mode=policy.reset_mode
+                    name, index, DISPOSITION_UNREACHABLE, reach.detail, via=c["via"], reserve=policy.reserve
                 )
             else:
-                dispositions[pos] = Disposition(name, index, DISPOSITION_USABLE, via=c["via"], reset_mode=policy.reset_mode)
+                dispositions[pos] = Disposition(name, index, DISPOSITION_USABLE, via=c["via"], reserve=policy.reserve)
         fresh = None
-        if c["spec"] is not None and (not out_of_quota or policy.reset_mode):
+        if c["spec"] is not None and not out_of_quota:
             fresh = _fresh_reading(name, c["spec"], c["harness"])
+        # A held or exhausted entry has no fresh read; its pinned verdict carries the numbers.
+        shown = fresh if fresh is not None else pinned
         pace, note = (None, "") if out_of_quota else _pace(fresh)
         costed: Dict[str, Any] = {}
         if discovery and c["verdict"] is not None:
@@ -1176,21 +1168,19 @@ def describe(
             tier=getattr(merged, "tier", None),
             drive=_drive(caller, c["kind"], c["harness"], c["backend_name"]),
             reachability=reach_status,
-            usability=(fresh.status if policy.reset_mode and fresh is not None
-                       else pinned.status if pinned is not None else None),
+            usability=pinned.status if pinned is not None else None,
             pace=pace,
             usable=dispositions[pos].disposition == DISPOSITION_USABLE,
             is_self=self_ref is not None and (name == self_ref or c["model"] == self_model),
             pace_note=note,
-            remaining=fresh.remaining if fresh is not None else None,
-            window_remaining=fresh.window_remaining if fresh is not None else None,
+            remaining=shown.remaining if shown is not None else None,
+            window_remaining=shown.window_remaining if shown is not None else None,
             resets_at=pinned.resets_at if pinned is not None else None,
             pool=c["spec"].pool if c["spec"] is not None else None,
             reachability_detail=reach.detail if reach is not None else "",
             via=c["via"],
-            reset_mode=policy.reset_mode,
+            reserve=policy.reserve,
             observed_halt=pinned.observed_halt if pinned is not None else False,
-            actual_resets_at=fresh.resets_at if policy.reset_mode and fresh is not None else None,
             ranking_cost_class=c["cost_class"],
             **costed,
         ))
@@ -1228,13 +1218,6 @@ def describe(
         ),
         expanded_names=expanded_names,
     )
-    if caller == CALLER_SESSION and any(state.reset_mode and state.usable for state in finished):
-        lines = ranking_fields["rule"].splitlines()
-        lines[0] = lines[0].replace(
-            "dispatch to the [default] entry, the first usable entry in this ranked order.",
-            "dispatch to the first usable reset entry in ranked order.",
-        )
-        ranking_fields["rule"] = "\n".join(lines)
     if discovery or consent_policy is not None:
         return DiscoveryRanking(consent=_consent_note(consent_policy), **ranking_fields)
     return Ranking(**ranking_fields)

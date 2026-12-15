@@ -337,7 +337,8 @@ def test_pace_moves_a_frontdoor_group_as_one_declared_block(probes, monkeypatch)
     paces = {"m2": 0.5, "opus": 2.0, "sonnet": 3.0}
     monkeypatch.setattr(d, "pinned_evaluate", lambda name, spec, harness: Budget(
         status=d.STATUS_AVAILABLE, pool=spec.pool, detail=""))
-    monkeypatch.setattr(d, "_fresh_reading", lambda name, spec, harness: SimpleNamespace(
+    monkeypatch.setattr(d, "_fresh_reading", lambda name, spec, harness: Budget(
+        status=d.STATUS_AVAILABLE, pool=spec.pool, detail="",
         remaining=paces[name] * 0.5, window_remaining=0.5))
     ranking = d.describe(["door", "opus", "sonnet"], entries=entries, caller="process")
     assert [e.id for e in ranking.rendered_entries] == ["sonnet", "opus", "door", "m1", "m2", "cloud"]

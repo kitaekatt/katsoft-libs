@@ -16,16 +16,13 @@ import yaml
 from llm_kit.cli import models as cli
 from llm_kit.dispatch import declaration as d, seats as s, usage_budget as ub
 from llm_kit.dispatch.reachability import Reachability
+from llm_kit.adapters import usage_sources
 from llm_kit.registry.conserve import Budget, ConserveSpec
 from llm_kit.registry.model_endpoints import EndpointEntry
 from llm_kit.schema import formats
 from llm_kit.schema.json_schema import validate
 
 SPEC = ConserveSpec(pool="seven_day")
-RULE = d.RULE_CHOICE_SESSION.replace(
-    "dispatch to the [default] entry, the first usable entry in this ranked order.",
-    "dispatch to the first usable reset entry in ranked order.",
-)
 CASES = json.loads((Path(__file__).resolve().parents[1] / "formats/model-overrides/cases.json").read_text())
 
 
@@ -52,14 +49,23 @@ def entry(name, harness="codex", tier=3, family="gpt", spec=SPEC):
                          harness=harness, tier=tier, family=family, conserve_usage=spec)
 
 
+#: Raw readings as (remaining, window_remaining); the fixture turns each into a
+#: verdict with the real pacing rule, so a reserve changes the outcome.
+RAW = {"a": (.9, .5), "b": (0., .5), "c": (.2, .5)}
+RESETS_AT = 2_000_000_000
+WEEK = 7 * 86400
+
+
+def verdict(raw, reserve=0):
+    remaining, window = raw
+    return usage_sources._verdict(
+        "seven_day", (1 - remaining) * 100, RESETS_AT, WEEK, now=RESETS_AT - window * WEEK, reserve=reserve)
+
+
 @pytest.fixture
 def fleet(monkeypatch, tmp_path):
     entries = {"a": entry("a", "claude", family="other"), "b": entry("b"), "c": entry("c")}
-    readings = {
-        "a": Budget("available", "seven_day", "ahead", .9, .5, 2_000_000_000),
-        "b": Budget("out-of-quota", "seven_day", "spent", 0., .5, 2_000_000_000),
-        "c": Budget("under-quota", "seven_day", "behind", .2, .5, 2_000_000_000),
-    }
+    raw = dict(RAW)
     probes = []
     down = set()
 
@@ -68,16 +74,19 @@ def fleet(monkeypatch, tmp_path):
         return {name: Reachability("unreachable" if name in down else "reachable", "test", "")
                 for name in items}
 
+    def read(name, spec, *a):
+        return verdict(raw[name], spec.reserve)
+
     monkeypatch.setattr(d, "check_many", check)
-    monkeypatch.setattr(d, "pinned_evaluate", lambda name, *a: readings[name])
-    monkeypatch.setattr(d, "_fresh_reading", lambda name, *a: readings[name])
+    monkeypatch.setattr(d, "pinned_evaluate", read)
+    monkeypatch.setattr(d, "_fresh_reading", read)
     monkeypatch.setattr(s, "check_many", check)
-    monkeypatch.setattr(s, "pinned_evaluate", lambda name, *a: readings[name])
-    monkeypatch.setattr(ub, "evaluate", lambda spec, harness, **kw: readings["a" if harness == "claude" else "b"])
+    monkeypatch.setattr(s, "pinned_evaluate", read)
+    monkeypatch.setattr(ub, "evaluate", lambda spec, harness, **kw: verdict(raw["a" if harness == "claude" else "b"], spec.reserve))
     monkeypatch.setattr(s, "load_model_config", lambda **kw: {})
     monkeypatch.setattr(s, "discover_model_entries", lambda **kw: SimpleNamespace(entries=entries))
     monkeypatch.setattr(ub, "VERDICT_CACHE", tmp_path / "verdicts.json")
-    return SimpleNamespace(entries=entries, readings=readings, probes=probes, down=down)
+    return SimpleNamespace(entries=entries, raw=raw, probes=probes, down=down)
 
 
 def test_paths_missing_file_and_reads_create_nothing(policy_file, monkeypatch, tmp_path):
@@ -85,7 +94,7 @@ def test_paths_missing_file_and_reads_create_nothing(policy_file, monkeypatch, t
     path, _ = policy_file
     policy = module.load_model_overrides()
     assert policy.path == path
-    assert policy.resolve("b", "codex").to_json() == {"disabled": False, "reset_mode": False}
+    assert policy.resolve("b", "codex").to_json() == {"disabled": False, "reserve": 0}
     assert not path.parent.exists()
     from llm_kit.registry import user_paths
     monkeypatch.delenv("LLM_KIT_MODEL_OVERRIDES_FILE")
@@ -98,18 +107,34 @@ def test_paths_missing_file_and_reads_create_nothing(policy_file, monkeypatch, t
     assert not (tmp_path / "xdg").exists()
 
 
-def test_field_precedence_and_disabled_dominates(policy_file):
+def test_field_precedence_model_replaces_harness_field_by_field(policy_file):
     path, write = policy_file
-    document = write(harnesses={"codex": {"reset_mode": True, "disabled": True}},
-                     models={"b": {"disabled": False}, "c": {"reset_mode": False}})
+    document = write(harnesses={"codex": {"reserve": 40, "disabled": True}},
+                     models={"b": {"disabled": False}, "c": {"reserve": 12.5}})
     module = policy_module()
     assert not validate(formats.load_schema(formats.MODEL_OVERRIDES_V1), document)
     policy = module.load_model_overrides()
-    assert policy.resolve("b", "codex").to_json() == {"disabled": False, "reset_mode": True}
-    assert policy.resolve("c", "codex").to_json() == {"disabled": True, "reset_mode": False}
-    assert policy.resolve("other", "codex").to_json() == {"disabled": True, "reset_mode": False}
-    assert policy.to_json({"b": entry("b")})["models"]["b"]["reset_mode"] is True
+    assert policy.resolve("b", "codex").to_json() == {"disabled": False, "reserve": 40}
+    assert policy.resolve("c", "codex").to_json() == {"disabled": True, "reserve": 12.5}
+    assert policy.resolve("other", "codex").to_json() == {"disabled": True, "reserve": 40}
+    assert policy.resolve("other", "claude").to_json() == {"disabled": False, "reserve": 0}
+    assert policy.to_json({"b": entry("b")})["models"]["b"]["reserve"] == 40
     assert policy.to_json({})["path"] == str(path)
+
+
+@pytest.mark.parametrize("value", [0, 40, 100, 0.5, 99.99])
+def test_reserve_accepts_numbers_from_zero_to_one_hundred(policy_file, value):
+    document = policy_file[1](models={"b": {"reserve": value}})
+    assert not validate(formats.load_schema(formats.MODEL_OVERRIDES_V1), document)
+    assert policy_module().load_model_overrides().resolve("b").reserve == value
+
+
+@pytest.mark.parametrize("value", [-1, 100.5, 101, float("nan"), float("inf")])
+def test_reserve_out_of_range_names_the_file_and_field(policy_file, value):
+    path, write = policy_file
+    write(models={"b": {"reserve": value}})
+    with pytest.raises(ValueError, match=f"{path.name}.*models.b.reserve"):
+        policy_module().load_model_overrides()
 
 
 @pytest.mark.parametrize("document,needle", [(case["document"], case["error"]) for case in CASES["cases"]])
@@ -132,45 +157,62 @@ def test_bad_yaml_is_loud(policy_file, text):
         policy_module().load_model_overrides()
 
 
+def test_reset_mode_is_an_unknown_key_with_no_shim(policy_file):
+    path, write = policy_file
+    write(harnesses={"codex": {"reset_mode": True}})
+    with pytest.raises(ValueError, match=r"harnesses.codex.*unknown keys.*reset_mode"):
+        policy_module().load_model_overrides()
+
+
 @pytest.mark.parametrize("caller", ["session", "process"])
-def test_reset_exhausted_usable_order_actual_text_and_json(policy_file, fleet, caller):
-    policy_file[1](harnesses={"codex": {"reset_mode": True}})
+def test_reserve_orders_by_effective_pace_and_text_shows_both_numbers(policy_file, fleet, caller):
+    policy_file[1](harnesses={"codex": {"reserve": 10}})
     ranking = d.describe(["a", "b", "c"], entries=fleet.entries, caller=caller)
-    assert [row.id for row in ranking.rendered_entries] == ["b", "c", "a"]
-    assert ranking.default.id == "b"
+    assert [row.id for row in ranking.rendered_entries] == ["a", "c", "b"]
+    assert ranking.default.id == "a"
+    row = next(row for row in ranking.rendered_entries if row.id == "c")
+    assert row.usable and row.pace == pytest.approx(.2)  # (20% - 10) / 50%
+    assert "20% left (10% reserved), 50% of window   pace 20%" in row.status_text
     text = ranking.render()
-    assert "actual: out of quota" in text
-    assert " 0% left" in ranking.default.status_text
-    assert "actual: under quota" in text and "pace 40%" in text
-    if caller == "session":
-        assert RULE in text
-    else:
-        assert RULE not in text
-    assert "Reset: b, c have reset available (config); actual usage remains displayed." in text
+    assert "Reset:" not in text and "reset available" not in text
     data = ranking.to_json()
-    assert data["reset_ids"] == ["b", "c"]
-    row = data["rendered_entries"][0]
-    assert row["reset_mode"] and not row["disabled"] and row["usable"]
-    assert row["remaining"] == 0. and row["usability"] == "out-of-quota"
+    assert "reset_ids" not in data
+    assert row.to_json()["reserve"] == 10 and row.to_json()["remaining"] == pytest.approx(.2)
+    assert next(r for r in data["rendered_entries"] if r["id"] == "a")["reserve"] == 0
 
 
-def test_model_reset_off_restores_pace_order_and_reselector_reloads(policy_file, fleet):
+@pytest.mark.parametrize("caller", ["session", "process"])
+def test_reserve_holds_back_a_pool_it_empties_and_says_so(policy_file, fleet, caller):
+    policy_file[1](harnesses={"codex": {"reserve": 40}})
+    ranking = d.describe(["a", "b", "c"], entries=fleet.entries, caller=caller)
+    assert ranking.default.id == "a"
+    held = next(row for row in ranking.rendered_entries if row.id == "c")
+    assert not held.usable and "(reserved: 40% held, 20% left)" in held.status_text
+    spent = next(row for row in ranking.rendered_entries if row.id == "b")
+    assert not spent.usable and "reserved" not in spent.status_text  # truly empty, not held
+    assert "(reserved: 40% held, 20% left)" in ranking.render()
+
+
+def test_model_reserve_replaces_harness_reserve_and_reselector_reloads(policy_file, fleet):
     write = policy_file[1]
-    write(harnesses={"codex": {"reset_mode": True}}, models={"c": {"reset_mode": False}})
+    write(harnesses={"codex": {"reserve": 100}}, models={"c": {"reserve": 0}})
     selector = d.Reselector(["a", "b", "c"], caller="process", entries=fleet.entries)
-    assert [row.id for row in selector.ranking().rendered_entries] == ["b", "a", "c"]
-    assert selector.select().id == "b"
-    write(harnesses={"codex": {"disabled": True}})
+    assert [row.id for row in selector.ranking().rendered_entries] == ["a", "c", "b"]
     assert selector.select().id == "a"
+    write(harnesses={"claude": {"reserve": 100}})
+    assert selector.select().id == "c"
+    write(harnesses={"codex": {"disabled": True}, "claude": {"reserve": 100}})
+    with pytest.raises(d.NoUsableRoutingTarget):
+        selector.select()
 
 
 def test_disabled_is_never_probed_or_default_and_harness_floor(policy_file, fleet):
-    policy_file[1](harnesses={"codex": {"disabled": True, "reset_mode": True}})
+    policy_file[1](harnesses={"codex": {"disabled": True, "reserve": 40}})
     ranking = d.describe(["b", "a", "c"], entries=fleet.entries, caller="process")
     assert fleet.probes == ["a"] and ranking.default.id == "a"
     assert [row.id for row in ranking.rendered_entries] == ["a"]
     assert [row["id"] for row in ranking.to_json()["disabled"]] == ["b", "c"]
-    assert all(row["disabled"] and not row["reset_mode"] for row in ranking.to_json()["disabled"])
+    assert all(row["disabled"] for row in ranking.to_json()["disabled"])
     with pytest.raises(d.NoUsableRoutingTarget) as caught:
         d.describe(["b", "c"], entries=fleet.entries, caller="process")
     assert [row.id for row in caught.value.dispositions] == ["b", "c"]
@@ -178,31 +220,18 @@ def test_disabled_is_never_probed_or_default_and_harness_floor(policy_file, flee
     assert all(row["disabled"] for row in caught.value.to_json()["dispositions"])
 
 
-def test_reset_respects_exclusion_reachability_and_consent(policy_file, fleet):
-    policy_file[1](harnesses={"codex": {"reset_mode": True}})
-    fleet.down.add("c")
-    ranking = d.describe(["a", "b", "c"], entries=fleet.entries, caller="process", exclude=["b"])
-    assert ranking.default.id == "a" and "b" not in fleet.probes
-    assert not ranking.to_json()["reset_ids"] and RULE not in ranking.render()
-    from llm_kit.registry.consent import policy
-    ranking = d.describe(["a", "b", "c"], entries=fleet.entries, caller="process",
-                         consent_policy=policy(path=policy_file[0].parent / "missing-consent.json"),
-                         harness_auth={"claude": SimpleNamespace(state="subscription", reason="test"),
-                                       "codex": SimpleNamespace(state="metered", reason="test")})
-    assert ranking.default.id == "a" and not ranking.to_json()["reset_ids"]
-
-
-def test_observed_halt_beats_reset_for_pool_siblings_then_expires(policy_file, fleet, monkeypatch):
-    policy_file[1](harnesses={"codex": {"reset_mode": True}})
+def test_observed_halt_holds_pool_siblings_that_have_a_reserve_then_expires(policy_file, fleet, monkeypatch):
+    policy_file[1](harnesses={"codex": {"reserve": 40}})
     monkeypatch.setenv("LLM_SCRIPTING_KIT_USAGE_SESSION", "override-test")
     monkeypatch.setattr(d, "pinned_evaluate", ub.pinned_evaluate)
     monkeypatch.setattr(s, "pinned_evaluate", ub.pinned_evaluate)
-    monkeypatch.setattr(ub, "evaluate", lambda spec, harness, **kw: fleet.readings["a" if harness == "claude" else "b"])
     ub.record_observed_halt("b", SPEC, entries=fleet.entries, now=100., resets_at=2_000_000_000)
     assert not validate(formats.load_schema(formats.USAGE_VERDICTS_V1), json.loads(ub.VERDICT_CACHE.read_text()))
     ranking = d.describe(["a", "b", "c"], entries=fleet.entries, caller="process")
     assert ranking.default.id == "a"
-    assert "observed quota/credit halt" in ranking.render()
+    halted = {row.id: row for row in ranking.rendered_entries if row.observed_halt}
+    assert set(halted) == {"b", "c"} and all(not row.usable for row in halted.values())
+    assert "out of quota until" in halted["c"].status_text and "reserved" not in halted["c"].status_text
     assert "b" not in fleet.probes and "c" not in fleet.probes
     fleet.entries["self"] = entry("self", tier=2)
     result = s.discover_seats("self")
@@ -210,37 +239,19 @@ def test_observed_halt_beats_reset_for_pool_siblings_then_expires(policy_file, f
     with pytest.raises(d.NoUsableRoutingTarget):
         d.describe(["b", "c"], entries=fleet.entries, caller="process")
     monkeypatch.setattr(ub.time, "time", lambda: 2_000_000_001.)
+    fleet.raw["b"] = (.9, .5)
     assert d.describe(["b", "c"], entries=fleet.entries, caller="process").default.id == "b"
 
 
-def test_jobs_halted_endpoints_still_exclude_reset(policy_file, fleet, monkeypatch):
-    policy_file[1](harnesses={"codex": {"reset_mode": True}})
-    from llm_kit.jobs import select
-    from llm_kit.jobs.model import Job
-    from llm_kit.dispatch.factory import BackendSelection
-    from llm_kit.adapters.capabilities import adapter_capabilities
-
-    monkeypatch.setattr(select, "_describe", lambda names, **kw: d.describe(names, entries=fleet.entries, **kw))
-    def factory(name, **kwargs):
-        row = fleet.entries[name]
-        return BackendSelection(backend=SimpleNamespace(name="codex-cli"), endpoint=name,
-                                model=row.model, kind="harness", effort=None)
-
-    job = Job(id="unit", models=("a", "b", "c"), prompt="test", contract={"command": ["true"]})
-    chosen, _ = select.select_endpoint_with_readings(job, backend_factory=factory, capabilities=adapter_capabilities())
-    assert chosen.endpoint == "b"
-    fleet.probes.clear()
-    chosen, _ = select.select_endpoint_with_readings(job, halted_endpoints={"b", "c"},
-                                                    backend_factory=factory, capabilities=adapter_capabilities())
-    assert chosen.endpoint == "a" and fleet.probes == ["a"]
-
-
 @pytest.mark.parametrize("disable_c", [True, False])
-def test_seat_override_parity_relation_quota_tier_reset(policy_file, fleet, disable_c):
+def test_seat_override_parity_relation_quota_tier_reserve(policy_file, fleet, disable_c):
     vector = json.loads((Path(__file__).resolve().parents[1] / "formats/model-overrides/seats-parity.json").read_text())
-    fleet.entries.update({"self": entry("self", tier=2), "top": entry("top", "claude", tier=4),
-                          "peer": entry("peer", tier=2, family="peer")})
-    fleet.readings.update({"top": fleet.readings["a"], "peer": fleet.readings["c"]})
+    fleet.entries.clear()
+    fleet.entries["self"] = entry("self", tier=2)
+    for row in vector["seats"]:
+        fleet.entries[row["endpoint"]] = entry(
+            row["endpoint"], row["harness"], row["tier"], "other" if row["relation"] == "BESIDE" else "gpt")
+        fleet.raw[row["endpoint"]] = (row["remaining"], row["window_remaining"])
     policy = vector["policy"]
     if not disable_c:
         policy.pop("models")
@@ -249,32 +260,48 @@ def test_seat_override_parity_relation_quota_tier_reset(policy_file, fleet, disa
     assert {
         "seats": [row.endpoint for row in result.seats],
         "disabled": [row.endpoint for row in result.disabled],
-        "reset_endpoints": sorted(result.reset_endpoints),
         "out_of_quota": [row.endpoint for row in result.out_of_quota],
-    } == vector["expected" if disable_c else "all_reset_expected"]
+    } == vector["expected" if disable_c else "all_expected"]
     assert ("c" not in fleet.probes) == disable_c
-    assert not result.out_of_quota
     data = result.to_json()
     assert all(row["disabled"] for row in data["disabled"])
-    reset = next(row for row in data["seats"] if row["endpoint"] == "b")
-    assert reset["reset_mode"] and reset["budget"]["remaining"] == 0.
+    peer = next(row for row in data["seats"] if row["endpoint"] == "peer")
+    assert peer["reserve"] == 10 and peer["budget"]["remaining"] == pytest.approx(.2)
+    assert peer["budget"]["reserve"] == 10
+
+
+def test_seat_parity_a_larger_reserve_holds_more_seats(policy_file, fleet):
+    vector = json.loads((Path(__file__).resolve().parents[1] / "formats/model-overrides/seats-parity.json").read_text())
+    fleet.entries.clear()
+    fleet.entries["self"] = entry("self", tier=2)
+    for row in vector["seats"]:
+        fleet.entries[row["endpoint"]] = entry(
+            row["endpoint"], row["harness"], row["tier"], "other" if row["relation"] == "BESIDE" else "gpt")
+        fleet.raw[row["endpoint"]] = (row["remaining"], row["window_remaining"])
+    policy_file[1](harnesses={"codex": {"reserve": vector["held"]["reserve"]}})
+    result = s.discover_seats("self")
+    assert {
+        "seats": [row.endpoint for row in result.seats],
+        "out_of_quota": [row.endpoint for row in result.out_of_quota],
+    } == vector["held"]["expected"]
 
 
 def test_cli_overrides_describe_and_seats_show_policy(policy_file, fleet, monkeypatch, capsys):
     path, write = policy_file
-    write(harnesses={"codex": {"reset_mode": True}}, models={"c": {"disabled": True}})
+    write(harnesses={"codex": {"reserve": 40}}, models={"c": {"disabled": True}})
     fleet.entries["self"] = entry("self", tier=2)
     monkeypatch.setattr(cli, "discover_model_entries", lambda **kw: SimpleNamespace(entries=fleet.entries))
     monkeypatch.setattr(cli, "describe", lambda ids, **kw: d.describe(ids, caller="session", entries=fleet.entries))
     assert cli.run(["overrides"]) == 0
     data = json.loads(capsys.readouterr().out)
-    assert data["path"] == str(path) and data["models"]["b"]["reset_mode"]
-    assert data["models"]["c"]["disabled"]
+    assert data["path"] == str(path) and data["models"]["b"]["reserve"] == 40
+    assert data["models"]["c"]["disabled"] and data["models"]["a"]["reserve"] == 0
     assert cli.run(["describe", "a", "b", "--caller", "session", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["reset_ids"] == ["b"]
+    rows = {row["id"]: row for row in json.loads(capsys.readouterr().out)["rendered_entries"]}
+    assert rows["b"]["reserve"] == 40 and rows["a"]["reserve"] == 0
     assert cli.run(["seats", "--self", "self"]) == 0
     text = capsys.readouterr().out
-    assert "reset available (config)" in text and "actual: out-of-quota" in text
+    assert "out of quota" in text and "b" in text and "reset available" not in text
     assert "c" in text and "disabled by config" in text
 
 
@@ -290,8 +317,8 @@ def test_public_surface_documents_new_api(policy_file):
         assert getattr(module, name).__doc__
 
 
-def test_a_legacy_observed_halt_pin_still_beats_reset(policy_file, fleet, monkeypatch):
-    policy_file[1](harnesses={"codex": {"reset_mode": True}})
+def test_a_legacy_observed_halt_pin_still_holds_with_a_reserve(policy_file, fleet, monkeypatch):
+    policy_file[1](harnesses={"codex": {"reserve": 40}})
     monkeypatch.setenv("LLM_SCRIPTING_KIT_USAGE_SESSION", "override-test")
     ub.record_observed_halt("b", SPEC, entries=fleet.entries, resets_at=2_000_000_000)
     path = ub.VERDICT_CACHE
@@ -301,44 +328,5 @@ def test_a_legacy_observed_halt_pin_still_beats_reset(policy_file, fleet, monkey
     assert not validate(formats.load_schema(formats.USAGE_VERDICTS_V1), data)
     path.write_text(json.dumps(data))
     monkeypatch.setattr(d, "pinned_evaluate", ub.pinned_evaluate)
+    fleet.raw["b"] = (.9, .5)  # the live reading is fine; only the halt blocks it
     assert d.describe(["a", "b", "c"], entries=fleet.entries, caller="process").default.id == "a"
-
-
-def test_reset_displays_fresh_actual_reading_when_pin_is_stale(policy_file, fleet, monkeypatch):
-    policy_file[1](models={"b": {"reset_mode": True}})
-    monkeypatch.setattr(d, "pinned_evaluate", lambda *a: Budget("available", "seven_day", "old pin", .9, .5, 100))
-    ranking = d.describe(["a", "b"], entries=fleet.entries, caller="process")
-    row = ranking.default
-    assert row.id == "b" and row.usability == "out-of-quota"
-    assert "actual: out of quota" in ranking.render()
-    assert "2033-05-18" in row.status_text
-    assert row.to_json()["actual_resets_at"] == fleet.readings["b"].resets_at
-
-
-def test_reset_expanded_member_precedes_nonreset_members(policy_file, fleet):
-    from llm_kit.registry.model_endpoints import RoutingConfig
-    policy_file[1](models={"second": {"reset_mode": True}})
-    fleet.entries.update({
-        "door": EndpointEntry(id="door", base_url="http://door.invalid/v1", model="group", frontdoor=True),
-        "first": EndpointEntry(id="first", base_url="http://first.invalid/v1", model="m1",
-                               routing=RoutingConfig(group="group", order=1)),
-        "second": EndpointEntry(id="second", base_url="http://second.invalid/v1", model="m2",
-                                routing=RoutingConfig(group="group", order=2)),
-    })
-    fleet.down.add("door")
-    ranking = d.describe(["door", "a"], caller="process", entries=fleet.entries)
-    assert ranking.default.id == "second"
-    assert ranking.to_json()["reset_ids"] == ["second"]
-
-
-def test_cli_shows_reset_seat_blocked_by_observed_halt(policy_file, fleet, monkeypatch, capsys):
-    policy_file[1](harnesses={"codex": {"reset_mode": True}})
-    monkeypatch.setenv("LLM_SCRIPTING_KIT_USAGE_SESSION", "override-test")
-    monkeypatch.setattr(s, "pinned_evaluate", ub.pinned_evaluate)
-    monkeypatch.setattr(ub, "evaluate", lambda *a, **kw: fleet.readings["a"])
-    ub.record_observed_halt("b", SPEC, entries=fleet.entries, resets_at=2_000_000_000)
-    fleet.entries["self"] = entry("self", tier=2)
-    assert cli.run(["seats", "--self", "self"]) == 0
-    text = capsys.readouterr().out
-    assert "b" in text and "observed quota/credit halt" in text
-    assert "reset available (config)" in text

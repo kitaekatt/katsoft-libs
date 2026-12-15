@@ -21,6 +21,11 @@ Let
                                 any equally-suitable model that is not.
     else     -> AVAILABLE.      At or ahead of pace.
 
+A user ``reserve`` (percent points, 0 by default) is subtracted from every
+window's remaining percentage first: r = (remaining_percentage - reserve) / 100.
+A reading held at or below zero by the reserve alone is OUT OF QUOTA for
+selection and says so in its detail.
+
 Each opted-in entry names ITS OWN pool; pools are DECLARED per entry rather
 than derived from the model id. Reading a pool, computing the verdict, the
 session pin and the verdict cache are not here: raw readers belong to
@@ -79,7 +84,12 @@ class Budget:
     ``pool`` names the window consulted and ``detail`` says, in one line, why
     the verdict came out as it did.
     ``observed_halt`` marks a dispatch failure rather than a measured quota
-    reading. It survives session pinning so user reset policy cannot erase it.
+    reading. It survives session pinning so a user reserve cannot erase it.
+
+    ``remaining`` is always the ACTUAL fraction left in the binding window.
+    ``reserve`` is the user's held-back percent POINTS (0-100, a percent, not a
+    fraction) that ``status`` already accounts for; the usable share is
+    ``remaining - reserve / 100``.
     """
 
     status: str
@@ -88,8 +98,25 @@ class Budget:
     remaining: Optional[float] = None
     window_remaining: Optional[float] = None
     resets_at: Optional[int] = None
-    # Provenance survives the session pin; reset policy cannot erase a dispatch failure.
+    # Provenance survives the session pin; a reserve cannot erase a dispatch failure.
     observed_halt: bool = False
+    reserve: float = 0.0
+
+    @property
+    def effective_remaining(self) -> Optional[float]:
+        """Fraction left after the reserve, floored at 0; None without a reading."""
+        if self.remaining is None:
+            return None
+        return max(0.0, self.remaining - self.reserve / 100.0)
+
+    @property
+    def held_by_reserve(self) -> bool:
+        """True when real quota is left but the reserve holds all of it back."""
+        return (
+            self.status == STATUS_OUT_OF_QUOTA
+            and self.reserve > 0
+            and (self.remaining or 0.0) > 0.0
+        )
 
     @property
     def usable(self) -> bool:
@@ -118,6 +145,8 @@ class Budget:
         }
         if self.observed_halt:
             result["observed_halt"] = True
+        if self.reserve:
+            result["reserve"] = self.reserve
         return result
 
 
@@ -134,16 +163,23 @@ class ConserveSpec:
     marks a registry key that was omitted; registry entries keep this separate
     from an explicit spec, and session dispatch enables its seven-day pool only
     after subscription auth is verified.
+
+    ``reserve`` is the user's held-back share in percent points (0-100). The
+    user's model-overrides policy sets it for one process; ``conserve_usage``
+    never parses it.
     """
 
     pool: str
     display_name: Optional[str] = None
     implicit: bool = False
+    reserve: float = 0.0
 
     def to_json(self) -> Dict[str, Any]:
         result: Dict[str, Any] = {"pool": self.pool}
         if self.display_name is not None:
             result["display_name"] = self.display_name
+        if self.reserve:
+            result["reserve"] = self.reserve
         return result
 
 

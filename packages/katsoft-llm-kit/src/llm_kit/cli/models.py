@@ -246,14 +246,19 @@ def _cmd_usage(as_json: bool, project_root: Optional[str], no_pin: bool) -> int:
         for entry_id, entry in sorted(discovery.entries.items())
         if entry.conserve_usage is not None
     }
+    from dataclasses import replace
+
+    from llm_kit.registry.model_overrides import load_model_overrides
+
+    overrides = load_model_overrides()
     verdicts = {}
     for entry_id, entry in opted_in.items():
+        # The same reserve `describe` applies, so this answers why an entry is held.
+        spec = replace(entry.conserve_usage, reserve=overrides.resolve(entry_id, entry.harness).reserve)
         if no_pin:
-            budget = usage_budget.evaluate(entry.conserve_usage, entry.harness)
+            budget = usage_budget.evaluate(spec, entry.harness)
         else:
-            budget = usage_budget.pinned_evaluate(
-                entry_id, entry.conserve_usage, entry.harness
-            )
+            budget = usage_budget.pinned_evaluate(entry_id, spec, entry.harness)
         verdicts[entry_id] = budget
     if as_json:
         _json(
@@ -393,19 +398,13 @@ def _cmd_seats(
     else:
         for seat in result.seats:
             line = f"{seat.relation} {seat.endpoint} ({seat.band}, {seat.harness})"
-            if seat.reset_mode:
-                line += " reset available (config)"
-                if seat.budget is not None:
-                    line += f"; actual: {seat.budget.status} -- {seat.budget.detail}"
-                    if seat.budget.remaining is not None:
-                        line += f" ({seat.budget.remaining * 100:.0f}% left)"
+            if seat.reserve and seat.budget is not None:
+                line += f"; {seat.budget.detail}"
             print(line)
         for seat in result.disabled:
             print(f"{seat.relation} {seat.endpoint} ({seat.band}, {seat.harness}) disabled by config; do not consult it")
         for seat in result.out_of_quota:
             line = f"{seat.relation} {seat.endpoint} ({seat.band}, {seat.harness}) out of quota"
-            if seat.reset_mode:
-                line += "; reset available (config)"
             if seat.budget is not None:
                 line += f"; {seat.budget.detail}"
             print(line)
@@ -679,7 +678,7 @@ def _parser() -> argparse.ArgumentParser:
         description="Configured endpoints, reachability, pacing verdicts and routing.",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
-    overrides = sub.add_parser("overrides", help="Print the user usage policy path and resolved switches as JSON.")
+    overrides = sub.add_parser("overrides", help="Print the user usage policy path and resolved policy (disabled, reserve) as JSON.")
     _add_project_arg(overrides)
 
     endpoints = sub.add_parser("endpoints", help="List configured transports and harnesses.")

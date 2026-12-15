@@ -2,6 +2,24 @@
 
 Each released version has one entry. The quality bar is in the repository's root `AGENTS.md`, "Quality bar". An entry records which bar lines pass for the pieces that version adds or changes.
 
+## 1.51.0
+
+A per-entry usage `reserve` replaces `reset_mode`. `reserve` is a number from 0 to 100 (default 0) at harness or model scope in `model-overrides.yaml`: the percent of every usage window held back for the user. A paced entry's remaining share in each window (five-hour, weekly, per-model) is reduced by that many points before pace and usability are computed, so the window closest to running out after the reserve binds. At 0 behavior is unchanged. At 100 a paced entry is never usable. Unpaced entries ignore it.
+
+- Breaking, no shim: `reset_mode` is now an unknown key and fails loading with the file and field named; `reset_ids`, `reset_endpoints`, the `Reset:` render line, the "reset available (config)" label, reset-first ordering and the session rule's reset wording are removed. The exhaustion bypass has no replacement.
+- `ModelOverride` and `Disposition`/`EntryState`/`Seat` carry `reserve` (percent) in place of `reset_mode`. `ConserveSpec.reserve` and `Budget.reserve` carry the percent into the readers; `Budget.remaining` stays the actual share, `Budget.effective_remaining` is the share after the reserve, and `Budget.held_by_reserve` marks real quota the reserve holds back. `conserve_usage` never parses `reserve`; only the overrides file sets it.
+- An entry the reserve empties is out of quota for selection and renders `out of quota until <reset> (reserved: 40% held, 35% left)`; otherwise status shows both numbers, for example `80% left (40% reserved), 65% of window   pace 62%`. `describe` JSON adds per-entry `reserve` (and the actual `remaining` and `window_remaining` when a reserve is set). `models seats` moves a seat the reserve empties to `out_of_quota` with the reason; `models usage` applies the same reserve.
+- The session pin records the reserve each measured verdict used and recomputes when it changes; an observed dispatch halt holds under any reserve. `llm-kit.usage-verdicts/v1` accepts the optional `reserve` in `spec` and `budget`.
+- Line 1: pass; the changed public classes (`ModelOverride`, `ModelOverrides`, `ConserveSpec`, `Budget`) keep their docstrings and document the `reserve` field and its percent unit.
+- Line 2: pass; package version is `1.51.0` and this entry records the change.
+- Line 3: pass; `test_usage_reserve.py` covers the readers, every-window binding, the 40% worked example, reserve 100, held rendering, unpaced entries, pin recompute, halts and seats; `test_model_overrides.py` covers loading, precedence, validation and the seat parity vector.
+- Line 4: pass; the change is generic usage policy with synthetic readings only.
+- Line 5: pass; `examples/usage_overrides.py` resolves a harness `reserve` and a model `disabled` in plain Python.
+- Line 6: pass; `llm-kit.model-overrides/v1` now validates `reserve` (number, 0 to 100) and rejects `reset_mode`; the shared cases in `tests/formats/model-overrides/cases.json` run against both the schema and the reader.
+- Line 7: pass; existing dispatch and registry pieces are updated before adoption.
+- Line 8: pass; a pool the reserve empties reads out of quota in `test_usage_reserve.py`, and an observed halt that outlives a reserve change is asserted in `test_usage_reserve.py` and `test_model_overrides.py`.
+- Release note: `adapters/usage_sources.py` changed, so `docs/reference/package-release.md` step 4 (the live Claude suite) applies before release.
+
 ## 1.50.0
 
 Claude pacing uses the desktop account's host reading when supplied by the orchestrator. Process callers refresh their own login with `claude -p /usage`; the statusline snapshot is not a usage source.

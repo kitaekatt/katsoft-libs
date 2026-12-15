@@ -17,55 +17,57 @@ __all__ = ["ModelOverride", "ModelOverrides", "load_model_overrides"]
 
 @dataclass(frozen=True)
 class ModelOverride:
-    """Resolved boolean switches for an entry; disabled takes precedence.
+    """Resolved usage policy for an entry; disabled takes precedence.
 
-    Inputs are ``disabled`` and ``reset_mode`` booleans (default false).
+    ``disabled`` is a boolean (default false). ``reserve`` is the percent
+    (0-100, default 0) of every usage window held back for the user: the
+    entry's remaining share is reduced by it before pace and usability are
+    computed, so 0 changes nothing and 100 makes a paced entry never usable.
     Construct through ModelOverrides.resolve for validated user policy.
-    No I/O or errors; to_json returns the effective switches.
+    No I/O or errors; to_json returns the effective policy.
     """
 
     disabled: bool = False
-    reset_mode: bool = False
+    reserve: float = 0
 
     def budget_usable(self, budget: Budget | None) -> bool:
-        """Whether a budget permits selection under these switches.
+        """Whether a budget permits selection under this policy.
 
-        ``None`` is unpaced. Reset bypasses measured exhaustion, while an
-        observed dispatch halt still blocks selection. Returns bool; no errors.
-        Reachability, consent, requirements and caller exclusions are separate.
+        ``None`` is unpaced and ignores the reserve. A measured budget already
+        counts the reserve in its status, so a pool the reserve empties reads
+        out of quota here. Returns bool; no errors. Reachability, consent,
+        requirements and caller exclusions are separate.
         """
-        return not self.disabled and (
-            budget is None or budget.usable or (self.reset_mode and not budget.observed_halt)
-        )
+        return not self.disabled and (budget is None or budget.usable)
 
-    def to_json(self) -> dict[str, bool]:
-        """Return effective switches as JSON data; no inputs or errors."""
-        return {"disabled": self.disabled, "reset_mode": self.reset_mode and not self.disabled}
+    def to_json(self) -> dict[str, Any]:
+        """Return the effective policy as JSON data; no inputs or errors."""
+        return {"disabled": self.disabled, "reserve": self.reserve}
 
 
 @dataclass(frozen=True)
 class ModelOverrides:
     """Validated user policy and its source path, returned by load_model_overrides.
 
-    ``harnesses`` and ``models`` contain partial boolean records; ``path`` is
-    the file read, including when absent. Resolve combines fields individually.
-    Construction performs no I/O; malformed files raise at the loader boundary.
+    ``harnesses`` and ``models`` contain partial records of ``disabled`` and
+    ``reserve``; ``path`` is the file read, including when absent. Resolve
+    combines fields individually. Construction performs no I/O; malformed files
+    raise at the loader boundary.
     """
 
     path: Path
-    harnesses: Mapping[str, Mapping[str, bool]]
-    models: Mapping[str, Mapping[str, bool]]
+    harnesses: Mapping[str, Mapping[str, Any]]
+    models: Mapping[str, Mapping[str, Any]]
 
     def resolve(self, entry_id: str, harness: str | None = None) -> ModelOverride:
-        """Return effective switches for an id and optional harness; no errors.
+        """Return the effective policy for an id and optional harness; no errors.
 
-        Model fields replace harness fields individually. Unset fields are
-        false; disabled suppresses reset even when reset was explicitly true.
+        Model fields replace harness fields individually. Unset fields default
+        to ``disabled`` false and ``reserve`` 0.
         """
         fields = dict(self.harnesses.get((harness or "").lower(), {}))
         fields.update(self.models.get(entry_id, {}))
-        disabled = fields.get("disabled", False)
-        return ModelOverride(disabled, fields.get("reset_mode", False) and not disabled)
+        return ModelOverride(fields.get("disabled", False), fields.get("reserve", 0))
 
     def to_json(self, entries: Mapping[str, Any]) -> dict[str, Any]:
         """Return path, configured fields and resolved policy for registry entries.
@@ -91,8 +93,9 @@ def load_model_overrides() -> ModelOverrides:
     No arguments. Uses LLM_KIT_MODEL_OVERRIDES_FILE, else the neutral user
     config directory. Returns empty ModelOverrides when the file is missing.
     Raises ValueError naming the file and invalid field for malformed YAML,
-    unknown keys, non-object scopes or non-boolean switches; OSError for other
-    read failures. Reads create nothing and never consult project policy.
+    unknown keys (``reset_mode`` is one), non-object scopes, a non-boolean
+    ``disabled`` or a ``reserve`` that is not a number from 0 to 100; OSError
+    for other read failures. Reads create nothing and never consult project policy.
     """
     path = model_overrides_file()
     try:
@@ -132,9 +135,12 @@ def _check_document(document: Any, path: Path) -> None:
                 refuse(where, "expected a non-empty text id")
             if not isinstance(fields, dict):
                 refuse(where, "expected an object")
-            unknown = set(fields) - {"disabled", "reset_mode"}
+            unknown = set(fields) - {"disabled", "reserve"}
             if unknown:
                 refuse(where, f"unknown keys: {sorted(map(str, unknown))}")
-            for field, value in fields.items():
-                if type(value) is not bool:
-                    refuse(f"{where}.{field}", "expected a boolean")
+            if "disabled" in fields and type(fields["disabled"]) is not bool:
+                refuse(f"{where}.disabled", "expected a boolean")
+            if "reserve" in fields:
+                value = fields["reserve"]
+                if type(value) not in (int, float) or not 0 <= value <= 100:
+                    refuse(f"{where}.reserve", "expected a number from 0 to 100")

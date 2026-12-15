@@ -14,14 +14,14 @@ from llm_kit.registry.model_overrides import load_model_overrides
 
 
 def main() -> None:
-    """Resolve one harness reset and one model disable; errors propagate."""
+    """Resolve one harness reserve and one model disable; errors propagate."""
     variable = "LLM_KIT_MODEL_OVERRIDES_FILE"
     previous = os.environ.get(variable)
     try:
         with tempfile.TemporaryDirectory() as scratch:
             path = Path(scratch) / "model-overrides.yaml"
             path.write_text(
-                "schema_version: 1\nharnesses:\n  codex: {reset_mode: true}\n"
+                "schema_version: 1\nharnesses:\n  codex: {reserve: 40}\n"
                 "models:\n  paused: {disabled: true}\n",
                 encoding="utf-8",
             )

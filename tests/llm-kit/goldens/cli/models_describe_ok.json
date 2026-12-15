@@ -59,7 +59,7 @@
           "pace": null,
           "pace_note": "n/a (no reading)",
           "reachability": "reachable",
-          "reset_mode": false,
+          "reserve": 0,
           "resets_at": "<t>",
           "resolved": true,
           "shares_quota_with": [],
@@ -85,7 +85,7 @@
           "pace": null,
           "pace_note": "n/a (no reading)",
           "reachability": "reachable",
-          "reset_mode": false,
+          "reserve": 0,
           "resets_at": "<t>",
           "resolved": true,
           "shares_quota_with": [],
@@ -94,7 +94,6 @@
           "usable": true
         }
       ],
-      "reset_ids": [],
       "rule": "Rule: take the first usable entry of the ordered list (the default); a run is explainable from the declared list plus the logged pace readings.\nRe-select: only a classified halt (quota, rate limit, auth, insufficient credit, launch/transport) moves to the next usable entry; a quota or credit halt records the entry out of quota until its reset. A task error, schema-invalid output, or an unclassified timeout stays a failed attempt."
     }
   }

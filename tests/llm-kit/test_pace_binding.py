@@ -1,6 +1,6 @@
 """Binding pace ranking for every caller. Run: uv run --extra dev pytest tests/llm-kit/test_pace_binding.py.
 
-Triggers: changes to caller declaration ranking, reset policy, or implicit
+Triggers: changes to caller declaration ranking, the usage reserve, or implicit
 subscription usage pools.
 """
 from __future__ import annotations
@@ -227,9 +227,9 @@ def test_run_records_quota_halt_for_omitted_claude_entry(monkeypatch, tmp_path):
     assert verdicts["sonnet"]["budget"]["observed_halt"] is True
 
 
-def test_reset_declaration_uses_binding_rule(monkeypatch):
+def test_a_reserve_leaves_the_session_rule_unchanged(monkeypatch):
     entries = {
-        "reset": harness("reset", "claude", ConserveSpec("seven_day")),
+        "reserved": harness("reserved", "claude", ConserveSpec("seven_day")),
         "other": harness("other", "codex", ConserveSpec("seven_day")),
     }
     install_readings(monkeypatch, {name: reading(name, .8, .5) for name in entries})
@@ -238,12 +238,13 @@ def test_reset_declaration_uses_binding_rule(monkeypatch):
         def resolve(self, name, harness=None):
             from llm_kit.registry.model_overrides import ModelOverride
 
-            return ModelOverride(disabled=False, reset_mode=name == "reset")
+            return ModelOverride(disabled=False, reserve=40 if name == "reserved" else 0)
 
     monkeypatch.setattr("llm_kit.registry.model_overrides.load_model_overrides", lambda: Overrides())
-    ranking = describe(["reset", "other"], entries)
+    ranking = describe(["reserved", "other"], entries)
 
-    assert "Rule: dispatch to the first usable reset entry in ranked order" in ranking.rule
+    assert "Rule: dispatch to the [default] entry" in ranking.rule
+    assert "reset entry" not in ranking.rule
     assert "independence" in ranking.rule
     assert "row constraint" in ranking.rule
     assert "default's dispatch failed" in ranking.rule

@@ -19,19 +19,19 @@
           {
             "declared_index": 0,
             "detail": "adapter 'claude-cli'",
-            "disposition": "requirements-mismatch",
             "disabled": false,
-            "reset_mode": false,
+            "disposition": "requirements-mismatch",
             "id": "cl",
+            "reserve": 0,
             "resets_at": "<t>"
           },
           {
             "declared_index": 1,
             "detail": "adapter 'codex-cli'",
-            "disposition": "requirements-mismatch",
             "disabled": false,
-            "reset_mode": false,
+            "disposition": "requirements-mismatch",
             "id": "cdx",
+            "reserve": 0,
             "resets_at": "<t>"
           }
         ],

@@ -20,6 +20,11 @@ THE RULE, two thresholds and two different consequences. Let
                                 any equally-suitable model that is not.
     else     -> AVAILABLE.      At or ahead of pace.
 
+The user's ``reserve`` (percent points a ConserveSpec carries, 0 by default) is
+subtracted from every window's remaining share before either threshold: a
+window the reserve empties is OUT OF QUOTA, and its detail says the reserve
+holds it.
+
 The gap between the two is the point. Withholding a model merely because it is
 being spent quickly costs the caller a capability it still has; a model whose
 pool is empty has no capability left to lose. Those are different facts and
@@ -260,9 +265,15 @@ def pinned_evaluate(
     with _VERDICT_LOCK:
         verdicts = _load_cache(path, key)
         stored = verdicts.get(entry_id)
-        if isinstance(stored, Mapping) and stored.get("spec") == spec.to_json():
+        if isinstance(stored, Mapping) and _same_pool(stored.get("spec"), spec):
             budget = stored.get("budget")
-            if isinstance(budget, Mapping) and budget.get("status") in _STATUSES:
+            # An observed halt holds whatever reserve is set; a measured pin
+            # is only the answer for the reserve it was computed with.
+            if isinstance(budget, Mapping) and budget.get("status") in _STATUSES and (
+                budget.get("observed_halt") is True
+                or str(budget.get("detail", "")).startswith("observed quota/credit halt")
+                or budget.get("reserve", 0) == spec.reserve
+            ):
                 raw_resets_at = budget.get("resets_at")
                 # Normalize once: a cached resets_at can be a float epoch (a
                 # harness snapshot may report sub-second timestamps), and the
@@ -287,6 +298,7 @@ def pinned_evaluate(
                         remaining=budget.get("remaining"),
                         window_remaining=budget.get("window_remaining"),
                         resets_at=resets_at,
+                        reserve=float(budget.get("reserve", 0.0)),
                         # Pins written before provenance was explicit used this
                         # dispatch-only detail. Preserve those observations too.
                         observed_halt=(budget.get("observed_halt") is True or str(
@@ -297,6 +309,15 @@ def pinned_evaluate(
         verdicts[entry_id] = {"spec": spec.to_json(), "budget": fresh.to_json()}
         _store_cache(path, key, verdicts)
         return fresh
+
+
+def _same_pool(stored: Any, spec: ConserveSpec) -> bool:
+    """Whether a stored spec names ``spec``'s pool; the reserve is compared apart."""
+    if not isinstance(stored, Mapping):
+        return False
+    return {k: v for k, v in stored.items() if k != "reserve"} == {
+        k: v for k, v in spec.to_json().items() if k != "reserve"
+    }
 
 
 def quota_pool_key(harness: Optional[str], spec: Optional[ConserveSpec]) -> Optional[tuple]:

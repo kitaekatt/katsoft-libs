@@ -152,26 +152,29 @@ A missing file applies no overrides. Reads create nothing.
 ```yaml
 schema_version: 1
 harnesses:
-  codex: {reset_mode: true}
+  claude: {reserve: 40}
 models:
-  luna: {reset_mode: false}
+  luna: {reserve: 0}
   opus: {disabled: true}
 ```
 
 Harness fields apply first. Model fields replace them individually.
-`disabled` takes precedence over `reset_mode`.
 Disabled entries receive no probe and cannot be the default.
-Reset entries bypass measured quota exhaustion and take priority; their actual usage remains visible.
+`reserve` is a number from 0 to 100 (default 0): the percent of every usage window kept back for you.
+A paced entry's remaining share in each window (five-hour, weekly, per-model) is reduced by that many points before pace and usability are computed.
+The window closest to running out after the reserve binds.
+At 0 nothing changes. At 100 a paced entry is never usable. Unpaced entries ignore it.
+An entry the reserve empties is not usable and renders as `reserved: 40% held, 35% left`; otherwise the display shows both numbers, for example `80% left (40% reserved), 65% of window   pace 62%`.
+If a reserved Claude entry and an unreserved Codex entry both sit at 100% of a fresh window, Claude reads as 60% effective (pace 60%) and Codex ranks first.
 Reachability, caller exclusions, capability requirements, consent and observed dispatch halts still apply.
-Consult seats keep relation precedence and tier order; reset seats take priority within a relation and tier.
-Unknown keys, non-mapping scopes, duplicate keys and non-boolean switches raise an error.
+Consult seats keep relation precedence and tier order; a seat the reserve empties moves to `out_of_quota` with the reason.
+Unknown keys (the removed `reset_mode` included), non-mapping scopes, duplicate keys, a non-boolean `disabled` and a `reserve` outside 0 to 100 raise an error that names the file and field.
 Projects cannot supply this user policy.
 
-`llm-kit models overrides` prints the path, configured fields and resolved switches as JSON, without probes.
-`models describe` and `models seats` show the effective overrides in text and JSON.
-Declarations with usable reset entries emit a reset choice rule and a `Reset:` line.
-The JSON includes `reset_ids`, per-entry `reset_mode` and `disabled`, and disabled dispositions.
-Seats include `reset_endpoints` and a separate `disabled` list.
+`llm-kit models overrides` prints the path, configured fields and resolved policy as JSON, without probes.
+`models describe`, `models usage` and `models seats` apply the effective reserve and show it in text and JSON.
+The describe JSON includes per-entry `reserve` and `disabled`, and, when a reserve is set, the actual `remaining` and `window_remaining`.
+Seats include a per-seat `reserve` and a separate `disabled` list.
 See `docs/reference/llm-kit-formats.md` for the schema.
 
 The optional consent layer applies a policy you configure only when you

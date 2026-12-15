@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Optional
 
@@ -56,9 +56,9 @@ class SeatSelf:
 class Seat:
     """A candidate with relation, endpoint metadata, probe and optional budget.
 
-    The boolean policy inputs ``disabled`` and ``reset_mode`` are effective
-    switches. Budget remains the actual reading even when reset permits the
-    seat. to_json returns JSON data; construction performs no I/O or checks.
+    ``disabled`` and ``reserve`` (percent of every usage window held back) are
+    the effective user policy. Budget keeps the actual share left beside the
+    reserve. to_json returns JSON data; construction performs no I/O or checks.
     """
 
     relation: str
@@ -71,7 +71,7 @@ class Seat:
     reachability: Reachability
     budget: Optional[Budget] = None
     disabled: bool = False
-    reset_mode: bool = False
+    reserve: float = 0
 
     def to_json(self) -> dict[str, Any]:
         result = {
@@ -84,7 +84,7 @@ class Seat:
             "harness": self.harness,
             "reachability": self.reachability.to_json(),
             "disabled": self.disabled,
-            "reset_mode": self.reset_mode,
+            "reserve": self.reserve,
         }
         if self.budget is not None:
             result["budget"] = self.budget.to_json()
@@ -119,7 +119,7 @@ class SeatsResult:
 
     Inputs are the self record and tuples of confirmed, unclassified, unknown,
     exhausted and disabled candidates. Disabled seats are never offered;
-    reset_endpoints names usable resets. to_json returns all categories.
+    to_json returns all categories.
     Construction performs no I/O or checks and raises no discovery errors.
     """
 
@@ -130,11 +130,6 @@ class SeatsResult:
     out_of_quota: tuple[Seat, ...] = ()
     disabled: tuple[Seat, ...] = ()
 
-    @property
-    def reset_endpoints(self) -> frozenset[str]:
-        """Usable reset seat ids; unknown probes and observed halts are excluded."""
-        return frozenset(seat.endpoint for seat in self.seats if seat.reset_mode)
-
     def to_json(self) -> dict[str, Any]:
         return {
             "self": self.self.to_json(),
@@ -143,7 +138,6 @@ class SeatsResult:
             "probe_unknown": [seat.to_json() for seat in self.probe_unknown],
             "out_of_quota": [seat.to_json() for seat in self.out_of_quota],
             "disabled": [seat.to_json() for seat in self.disabled],
-            "reset_endpoints": sorted(self.reset_endpoints),
         }
 
 
@@ -223,7 +217,7 @@ def _candidate_record(
         reachability=reachability,
         budget=budget,
         disabled=policy.disabled,
-        reset_mode=policy.reset_mode,
+        reserve=policy.reserve,
     )
 
 
@@ -234,8 +228,8 @@ def _candidate_sort_key(entry: EndpointEntry, relation: str) -> tuple[int, int, 
     return (1, 0, entry.id)
 
 
-def _seat_sort_key(seat: Seat) -> tuple[int, int, int, int, int, str]:
-    """Order confirmed seats by relation, effective quota, tier and reset.
+def _seat_sort_key(seat: Seat) -> tuple[int, int, int, int, str]:
+    """Order confirmed seats by relation, effective quota and tier.
 
     Quota rank sits BELOW relation and ABOVE tier: a seat's relation says
     whether it can do the job at all, which outranks how much of its budget is
@@ -245,15 +239,13 @@ def _seat_sort_key(seat: Seat) -> tuple[int, int, int, int, int, str]:
     between de-prioritizing and disabling.
     """
     relation_rank = 0 if seat.relation == "UP" else 1
-    quota_rank = 1 if (not seat.reset_mode and seat.budget is not None and seat.budget.deprioritized) else 0
+    quota_rank = 1 if (seat.budget is not None and seat.budget.deprioritized) else 0
     tier_rank = -seat.tier if seat.relation == "UP" else 0
-    # Keep the pre-override order on a tie: available, behind pace, then seats
-    # restored from exhaustion. This is a stable policy application to the
-    # ordinary discovery result, whose exhausted seats follow confirmed ones.
+    # Keep the pre-override order on a tie: available, then behind pace.
     previous_rank = 0
     if seat.budget is not None:
         previous_rank = 2 if not seat.budget.usable else int(seat.budget.deprioritized)
-    return (relation_rank, quota_rank, tier_rank, 0 if seat.reset_mode else 1, previous_rank, seat.endpoint)
+    return (relation_rank, quota_rank, tier_rank, previous_rank, seat.endpoint)
 
 
 def discover_seats(
@@ -283,10 +275,11 @@ def discover_seats(
     session, so a seat cannot disappear mid-session.
 
     The user model-overrides file applies on every call. Disabled candidates
-    receive no probe and are reported in ``disabled``. Reset restores measured
-    exhaustion and removes the behind-pace penalty, then sorts first within
-    its relation and tier. UP still precedes BESIDE. Observed dispatch halts
-    still block reset seats, and budget retains the actual reading.
+    receive no probe and are reported in ``disabled``. A ``reserve`` holds back
+    that percent of every usage window of a paced seat before its verdict is
+    computed: a seat the reserve empties is reported in ``out_of_quota`` with
+    the reason, and budget keeps the actual share left. Observed dispatch
+    halts apply as before.
     Invalid policy raises ValueError; other read failures raise OSError.
     An invalid self reference raises SeatResolutionError. No policy is written.
 
@@ -370,6 +363,8 @@ def discover_seats(
         budget = None
         spec = effective_conserve_spec(entry)
         if reachability.status == STATUS_REACHABLE and spec is not None:
+            if policy.reserve:
+                spec = replace(spec, reserve=policy.reserve)
             budget = pinned_evaluate(entry.id, spec, entry.harness)
         candidate = _candidate_record(entry, relation, reachability, budget, policy)
         if reachability.status == STATUS_REACHABLE:

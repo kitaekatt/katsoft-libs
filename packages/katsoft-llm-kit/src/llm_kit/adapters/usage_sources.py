@@ -29,7 +29,7 @@ import re
 import subprocess
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from types import MappingProxyType
@@ -176,9 +176,11 @@ def _read_claude_windows(
     for key in applicable:
         used, resets_at = windows[key]
         seconds = _CLAUDE_WINDOW_SECONDS.get(key, _CLAUDE_WINDOW_SECONDS[POOL_MODEL_SCOPED])
-        result = _verdict(key, used, resets_at, seconds, now=now)
+        result = _verdict(key, used, resets_at, seconds, now=now, reserve=spec.reserve)
         if result.status != STATUS_NO_DATA:
-            pace = (result.remaining or 0.0) / (result.window_remaining or 1.0)
+            # Unclamped, so a window the reserve holds back ranks by how far
+            # past empty it is; with no reserve an empty window is 0, as before.
+            pace = ((result.remaining or 0.0) - spec.reserve / 100.0) / (result.window_remaining or 1.0)
             readings.append((pace, result, key))
     if not readings:
         return Budget(
@@ -195,13 +197,24 @@ def _read_claude_windows(
         pool=spec.pool,
         detail=(
             f"{account_detail}: "
-            f"{(binding.remaining or 0.0) * 100:.0f}% of {key} remaining, "
+            f"{_remaining_text(binding, key)}, "
             f"{(binding.window_remaining or 0.0) * 100:.0f}% of window left (binding)"
         ),
         remaining=binding.remaining,
         window_remaining=binding.window_remaining,
         resets_at=binding.resets_at,
+        reserve=binding.reserve,
     )
+
+
+def _remaining_text(budget: Budget, name: str) -> str:
+    """One phrase for a window's remaining share, naming a reserve when one applies."""
+    left = f"{(budget.remaining or 0.0) * 100:.0f}%"
+    if budget.held_by_reserve:
+        return f"reserved: {budget.reserve:g}% held, {left} left of {name}"
+    if budget.reserve:
+        return f"{left} of {name} remaining ({budget.reserve:g}% reserved)"
+    return f"{left} of {name} remaining"
 
 # Window lengths for the claude pools, which -- unlike codex -- state the
 # window only in the key name. `model_scoped` entries are rendered by Claude
@@ -306,10 +319,17 @@ def _used_percentage(window: Mapping[str, Any]) -> Optional[float]:
 
 
 def _verdict(
-    pool: str, used_pct: float, resets_at: int, window_seconds: float, *, now: float
+    pool: str, used_pct: float, resets_at: int, window_seconds: float, *, now: float,
+    reserve: float = 0.0,
 ) -> Budget:
-    """Apply the pacing rule to one read window."""
+    """Apply the pacing rule to one read window.
+
+    ``reserve`` is percent points the user holds back: the share the rule
+    weighs is ``remaining - reserve / 100``. ``Budget.remaining`` stays the
+    actual share, so a caller can show both numbers.
+    """
     remaining = max(0.0, min(1.0, 1.0 - used_pct / 100.0))
+    held = reserve / 100.0
     seconds_left = resets_at - now
     if seconds_left <= 0:
         return Budget(
@@ -317,25 +337,31 @@ def _verdict(
             detail=f"window '{pool}' already reset at {int(resets_at)}; reading is from a dead window",
         )
     window_remaining = max(0.0, min(1.0, seconds_left / window_seconds))
-    if remaining <= 0.0:
+    if remaining <= 0.0 or remaining - held <= 0.0:
         # Checked BEFORE the pacing test: an empty pool is behind pace by
         # definition, and reporting it as merely under-quota would leave a
-        # model in selection that cannot answer a call.
+        # model in selection that cannot answer a call. A pool the reserve
+        # alone empties is held the same way.
         status = STATUS_OUT_OF_QUOTA
-    elif remaining + _PACE_EPSILON < window_remaining:
+    elif remaining - held + _PACE_EPSILON < window_remaining:
         status = STATUS_UNDER_QUOTA
     else:
         status = STATUS_AVAILABLE
-    return Budget(
+    budget = Budget(
         status=status,
         pool=pool,
-        detail=(
-            f"{remaining * 100:.0f}% of '{pool}' remaining with "
-            f"{window_remaining * 100:.0f}% of the window left"
-        ),
+        detail="",
         remaining=remaining,
         window_remaining=window_remaining,
         resets_at=int(resets_at),
+        reserve=reserve,
+    )
+    return replace(
+        budget,
+        detail=(
+            f"{_remaining_text(budget, repr(pool))} with "
+            f"{window_remaining * 100:.0f}% of the window left"
+        ),
     )
 
 
@@ -767,7 +793,9 @@ def read_codex_pool(
             status=STATUS_NO_DATA, pool=spec.pool,
             detail=f"codex window '{key}' has no usable 'window_minutes'",
         )
-    return _verdict(spec.pool, used, resets_at, float(minutes) * 60.0, now=moment)
+    return _verdict(
+        spec.pool, used, resets_at, float(minutes) * 60.0, now=moment, reserve=spec.reserve
+    )
 
 
 __all__ = [
