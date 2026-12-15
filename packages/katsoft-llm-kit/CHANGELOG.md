@@ -18,7 +18,7 @@ A per-entry usage `reserve` replaces `reset_mode`. `reserve` is a number from 0 
 - Line 6: pass; `llm-kit.model-overrides/v1` now validates `reserve` (number, 0 to 100) and rejects `reset_mode`; the shared cases in `tests/formats/model-overrides/cases.json` run against both the schema and the reader.
 - Line 7: pass; existing dispatch and registry pieces are updated before adoption.
 - Line 8: pass; a pool the reserve empties reads out of quota in `test_usage_reserve.py`, and an observed halt that outlives a reserve change is asserted in `test_usage_reserve.py` and `test_model_overrides.py`.
-- Release note: `adapters/usage_sources.py` changed, so `docs/reference/package-release.md` step 4 (the live Claude suite) applies before release.
+- Live Claude suite (`docs/reference/package-release.md` step 4, `adapters/usage_sources.py` changed): 10 passed on Claude Code 2.1.347.
 
 ## 1.50.0
 
