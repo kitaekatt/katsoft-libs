@@ -21,12 +21,14 @@ from __future__ import annotations
 
 import importlib
 import json
+import time
 from pathlib import Path
 
 import pytest
 
 import llm_kit.cli as cli
 from llm_kit.adapters import harness_auth
+from llm_kit.adapters import usage_sources
 from llm_kit.completion import invoke_protocol
 from llm_kit.dispatch import declaration, invoke as invoke_mod
 from llm_kit.registry import consent as consent_mod
@@ -326,6 +328,9 @@ def described(home, tmp_path, monkeypatch, capsys):  # noqa: F811
         harness_auth, "probe_harness_auth",
         lambda harnesses, env=None, *, cwd: {h.lower(): cost.HarnessAuth(cost.SUBSCRIPTION, "fixture") for h in harnesses},
     )
+    monkeypatch.setattr(usage_sources, "_read_claude_process_windows", lambda: (
+        {"seven_day": (3.0, int(time.time() + 5 * 86400))}, None,
+    ))
 
     def go(*argv: str):
         out = run(cli.main, ["models", "describe", "lan", "paid", "cl", "--caller", "process", "--json", *argv], capsys)

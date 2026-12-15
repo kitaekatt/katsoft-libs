@@ -34,6 +34,10 @@ Each format has one id and one JSON Schema file in this package:
   one labelling request.
 - ``llm-kit.model-overrides/v1``: the user usage policy.
 - ``llm-kit.usage-verdicts/v1``: session pins, including dispatch halt provenance.
+- ``llm-kit.claude-host-usage/v1``: desktop-host Claude usage accepted by
+  ``llm-kit models describe --claude-usage``.
+- ``llm-kit.claude-process-usage-cache/v1``: successfully parsed process usage
+  windows cached for the short refresh throttle.
 
 The schemas are written in ``llm-scripting-kit.json-schema-subset/v1``, so
 :mod:`llm_kit.schema.json_schema` checks and validates them with no third-party
@@ -68,6 +72,8 @@ __all__ = [
     "GRAPH_LABELS_V1",
     "MODEL_OVERRIDES_V1",
     "USAGE_VERDICTS_V1",
+    "CLAUDE_HOST_USAGE_V1",
+    "CLAUDE_PROCESS_USAGE_CACHE_V1",
     "SCHEMA_FILES",
     "load_schema",
 ]
@@ -108,6 +114,8 @@ GRAPH_LABELS_V1 = "llm-kit.graph-labels/v1"
 MODEL_OVERRIDES_V1 = "llm-kit.model-overrides/v1"
 #: The session-pinned usage cache, including observed halt provenance.
 USAGE_VERDICTS_V1 = "llm-kit.usage-verdicts/v1"
+CLAUDE_HOST_USAGE_V1 = "llm-kit.claude-host-usage/v1"
+CLAUDE_PROCESS_USAGE_CACHE_V1 = "llm-kit.claude-process-usage-cache/v1"
 
 #: Format id -> the schema file name in this package. The file's ``$id`` is the format id.
 SCHEMA_FILES = {
@@ -129,6 +137,8 @@ SCHEMA_FILES = {
     GRAPH_LABELS_V1: "graph-labels.v1.schema.json",
     MODEL_OVERRIDES_V1: "model-overrides.v1.schema.json",
     USAGE_VERDICTS_V1: "usage-verdicts.v1.schema.json",
+    CLAUDE_HOST_USAGE_V1: "claude-host-usage.v1.schema.json",
+    CLAUDE_PROCESS_USAGE_CACHE_V1: "claude-process-usage-cache.v1.schema.json",
 }
 
 

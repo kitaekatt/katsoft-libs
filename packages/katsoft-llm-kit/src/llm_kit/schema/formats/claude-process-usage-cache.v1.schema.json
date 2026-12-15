@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "llm-kit.claude-process-usage-cache/v1",
+  "title": "Claude process usage throttle cache",
+  "description": "Parsed windows from a successful Claude Code /usage run, cached by llm-kit for 120 seconds. See docs/reference/llm-kit-formats.md.",
+  "type": "object",
+  "required": ["captured_at", "config_path", "account_uuid", "windows"],
+  "properties": {
+    "captured_at": {"type": "number", "minimum": 0},
+    "config_path": {"type": "string", "minLength": 1},
+    "account_uuid": {"type": "string", "minLength": 1},
+    "windows": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["percent_used", "resets_at"],
+        "properties": {
+          "percent_used": {"type": "number", "minimum": 0, "maximum": 100},
+          "resets_at": {"type": "integer", "minimum": 0}
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

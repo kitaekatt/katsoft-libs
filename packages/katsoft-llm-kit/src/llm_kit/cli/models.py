@@ -23,11 +23,13 @@ codex CLIs how they are authenticated so a harness row gets a cost class.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
 from llm_kit.adapters.capabilities import adapter_capabilities
+from llm_kit.adapters.usage_sources import parse_host_plan_usage, use_host_claude_usage
 from llm_kit.adapters.endpoint_profile import (
     profile_from_entry,
     profile_from_resolved,
@@ -130,6 +132,12 @@ def _add_describe_args(parser: argparse.ArgumentParser) -> None:
         help="With --consent, apply the named scope, which overrides the global defaults for the classes it states.",
     )
     parser.add_argument("--json", action="store_true", help="Emit the ranking as JSON.")
+    parser.add_argument(
+        "--claude-usage",
+        type=Path,
+        metavar="PATH",
+        help="Use a JSON desktop get_usage result or plan object for Claude pacing.",
+    )
     _add_project_arg(parser)
 
 
@@ -330,6 +338,12 @@ def _cmd_describe(ids: list[str], args: argparse.Namespace) -> int:
     class, or both flags together, is a usage error (exit 2); a malformed consent
     file is a configuration error (exit 2).
     """
+    if args.claude_usage is not None:
+        payload = json.loads(args.claude_usage.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("--claude-usage must contain a JSON object")
+        plan = payload.get("plan") if isinstance(payload.get("plan"), dict) else payload
+        use_host_claude_usage(parse_host_plan_usage(plan))
     requirements = _load_requirements(args.requirements)
     if args.allow is not None and args.consent:
         print(

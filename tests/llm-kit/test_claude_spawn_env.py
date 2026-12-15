@@ -34,6 +34,7 @@ from pathlib import Path
 import pytest
 
 from llm_kit.adapters import claude_command, claude_session
+from llm_kit.adapters import usage_sources
 from llm_kit.adapters.backends import ClaudeCliBackend
 from llm_kit.adapters.claude_session import ClaudeAgentSession
 from llm_kit.completion.session_types import SESSION_TAG_ENV, SessionBounds, SessionPaths, SessionRecord, SessionRequest
@@ -208,6 +209,37 @@ def _reachability_env(tmp_path: Path, monkeypatch) -> dict:
     return dict(seen["env"])
 
 
+def _usage_env(tmp_path: Path, monkeypatch) -> dict:
+    config_dir = tmp_path / "claude-config"
+    config_dir.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+    monkeypatch.setenv("CLAUDE_BOOTSTRAP_DATA_ROOT", str(tmp_path / "claude-data"))
+    seen: dict = {}
+
+    def fake_run(argv, **kwargs):
+        seen["argv"] = list(argv)
+        seen.update(kwargs)
+        (config_dir / ".claude.json").write_text(json.dumps({
+            "cachedUsageUtilization": {
+                "fetchedAtMs": int(time.time() * 1000) + 1000,
+                "accountUuid": "process-account",
+                "utilization": {"five_hour": None, "seven_day": {
+                    "utilization": 18, "resets_at": int(time.time()) + 86400,
+                }},
+                "limits": [],
+            },
+        }), encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0, '{"local_command":"usage"}', "")
+
+    monkeypatch.setattr(usage_sources.subprocess, "run", fake_run)
+    reading = usage_sources.read_claude_pool(
+        usage_sources.ConserveSpec("seven_day"), now=time.time()
+    )
+    assert reading.remaining == pytest.approx(0.82)
+    assert seen["argv"] == list(usage_sources._CLAUDE_USAGE_ARGV)
+    return dict(seen["env"])
+
+
 def _bg_cli_env(verb: str):
     """``ClaudeCli``'s own calls (admin verbs, version, the launch): its injected runner sees the env."""
 
@@ -244,6 +276,7 @@ PATHS = {
     "bg-driver": _bg_env,
     "harness-auth": _harness_auth_env,
     "reachability": _reachability_env,
+    "process-usage": _usage_env,
     **{f"bg-cli-{verb}": _bg_cli_env(verb) for verb in BG_CLI_VERBS},
 }
 
@@ -365,6 +398,7 @@ CLAUDE_SITES = {
     ("pipeline/execution/drivers/claude_bg.py", "_default_runner"): (  # ClaudeCli's runner
         "bg-driver", *(f"bg-cli-{verb}" for verb in BG_CLI_VERBS)),
     ("dispatch/reachability.py", "_run_version_probe"): ("reachability",),
+    ("adapters/usage_sources.py", "_read_claude_process_windows"): ("process-usage",),
 }
 
 #: Spawn sites that do not start ``claude``, each with its reason.

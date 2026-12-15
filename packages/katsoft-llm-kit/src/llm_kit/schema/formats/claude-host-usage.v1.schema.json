@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "llm-kit.claude-host-usage/v1",
+  "title": "Desktop-host Claude usage",
+  "description": "Claude get_usage plan object or whole result accepted by llm-kit models describe --claude-usage. Recognized labels require numeric percentUsed and parseable resetsAt; unknown labels are ignored. Contract: docs/reference/llm-kit-formats.md.",
+  "type": "object",
+  "properties": {
+    "status": {"enum": ["ok", "not_applicable", "unavailable"]},
+    "plan": {
+      "type": ["string", "object"],
+      "properties": {
+        "status": {"enum": ["ok", "not_applicable", "unavailable"]},
+        "plan": {"type": ["string", "null"]},
+        "note": {"type": ["string", "null"]},
+        "windows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {"type": "string"},
+              "percentUsed": {"type": "number", "minimum": 0, "maximum": 100},
+              "resetsAt": {"type": ["string", "number"]},
+              "resetsIn": {"type": "string"}
+            },
+            "required": ["label"],
+            "additionalProperties": true
+          }
+        }
+      },
+      "required": ["status"],
+      "additionalProperties": true
+    },
+    "note": {"type": ["string", "null"]},
+    "windows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "label": {"type": "string"},
+          "percentUsed": {"type": "number", "minimum": 0, "maximum": 100},
+          "resetsAt": {"type": ["string", "number"]},
+          "resetsIn": {"type": "string"}
+        },
+        "required": ["label"],
+        "additionalProperties": true
+      }
+    },
+    "extraUsage": {"type": ["object", "null"]}
+  },
+  "additionalProperties": true
+}

@@ -1,14 +1,13 @@
 """Raw Claude and Codex usage readers.
 
 The file-reading half of the legacy ``usage_budget`` module: it reads the two
-usage sources a harness already wrote for its own reasons and returns a
+usage sources written by the host or harness and returns a
 :class:`~llm_kit.registry.conserve.Budget` verdict for one pool. Nothing here
 authenticates and nothing reads a credential.
 
-- **claude** -- ``~/.claude/plugins/data/plugins-kit/claude-ui-kit/rate-limits.json``,
-  the snapshot claude-ui-kit's statusline drops on every render. A FILE
-  CONTRACT, not an import edge: the file is optional and its absence is a
-  supported state.
+- **claude** -- ``claude -p /usage`` refreshes Claude Code's structured usage
+  cache for the process caller's login. The desktop host may supply its own
+  reading explicitly.
 - **codex** -- the newest session rollout under ``~/.codex/sessions/``, whose
   ``token_count`` events carry a ``rate_limits`` object with ``used_percent``,
   ``window_minutes`` and ``resets_at``.
@@ -23,12 +22,17 @@ Budget, ConserveSpec and the STATUS_*/POOL_* constants are registry values
 from __future__ import annotations
 
 import json
+import hashlib
+import math
 import os
 import re
+import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Mapping, Optional, Tuple
 
 from llm_kit.registry.conserve import (
@@ -42,9 +46,162 @@ from llm_kit.registry.conserve import (
     Budget,
     ConserveSpec,
 )
+from .claude_env import _claude_child_env
 
 _HOUR = 3600
 _DAY = 24 * _HOUR
+
+
+@dataclass(frozen=True)
+class HostClaudeUsage:
+    """Validated desktop-host Claude usage supplied by the calling agent.
+
+    ``windows`` maps ``five_hour``, ``seven_day`` and model names to
+    ``(percent_used, resets_at_epoch)`` pairs. ``plan``, ``status`` and
+    ``note`` preserve the host response metadata. Construct values with
+    :func:`parse_host_plan_usage`; malformed input raises ``ValueError``.
+    """
+
+    windows: Mapping[str, Tuple[float, int]]
+    plan: Optional[str]
+    status: str
+    note: Optional[str]
+
+
+_HOST_CLAUDE_USAGE: Optional[HostClaudeUsage] = None
+
+
+def parse_host_plan_usage(plan: Mapping[str, Any]) -> HostClaudeUsage:
+    """Validate and normalize a desktop ``get_usage`` plan object.
+
+    Accepts the plan object with ``status``, ``plan`` and optional ``windows``;
+    callers may unwrap a whole ``get_usage`` response before calling. Returns
+    immutable normalized windows. Raises ``ValueError`` for missing status,
+    malformed recognized windows, or unsupported status values. Unknown
+    window labels are ignored.
+    """
+    if not isinstance(plan, Mapping):
+        raise ValueError("Claude host plan must be a JSON object")
+    status = plan.get("status")
+    if not isinstance(status, str) or status not in {"ok", "not_applicable", "unavailable"}:
+        raise ValueError("Claude host plan is missing a valid 'status'")
+    plan_name = plan.get("plan")
+    if plan_name is not None and not isinstance(plan_name, str):
+        raise ValueError("Claude host plan 'plan' must be a string or null")
+    note = plan.get("note")
+    if note is not None and not isinstance(note, str):
+        raise ValueError("Claude host plan 'note' must be a string or null")
+
+    windows: dict[str, Tuple[float, int]] = {}
+    raw_windows = plan.get("windows", [])
+    if status == "ok" and not isinstance(raw_windows, list):
+        raise ValueError("Claude host plan 'windows' must be a list")
+    if not isinstance(raw_windows, list):
+        raw_windows = []
+    for index, raw_window in enumerate(raw_windows):
+        if not isinstance(raw_window, Mapping):
+            raise ValueError(f"Claude host plan window {index} must be an object")
+        label = raw_window.get("label")
+        if not isinstance(label, str):
+            raise ValueError(f"Claude host plan window {index} is missing string 'label'")
+        normalized_label = label.strip()
+        folded = normalized_label.casefold()
+        if not normalized_label:
+            raise ValueError(f"Claude host plan window {index} has an empty 'label'")
+        key: Optional[str] = None
+        if "5-hour" in folded or "5 hour" in folded or "session" in folded:
+            key = "five_hour"
+        elif folded.startswith("weekly"):
+            model = normalized_label[len("Weekly"):].lstrip(" \u00b7:-").strip()
+            if model.casefold() == "all models":
+                key = "seven_day"
+            elif model:
+                key = model
+        if key is None:
+            continue
+        used = raw_window.get("percentUsed")
+        if isinstance(used, bool) or not isinstance(used, (int, float)):
+            raise ValueError(f"Claude host plan window {label!r} is missing numeric 'percentUsed'")
+        if not math.isfinite(float(used)) or not 0 <= float(used) <= 100:
+            raise ValueError(f"Claude host plan window {label!r} 'percentUsed' must be between 0 and 100")
+        resets_at = _epoch(raw_window.get("resetsAt"))
+        if resets_at is None:
+            raise ValueError(f"Claude host plan window {label!r} is missing parseable 'resetsAt'")
+        if any(existing.casefold() == key.casefold() for existing in windows):
+            raise ValueError(f"Claude host plan contains duplicate window {key!r}")
+        windows[key] = (float(used), resets_at)
+    return HostClaudeUsage(MappingProxyType(windows), plan_name, status, note)
+
+
+def use_host_claude_usage(usage: Optional[HostClaudeUsage]) -> None:
+    """Set process-scoped desktop Claude usage, or clear it with ``None``.
+
+    When set, :func:`read_claude_pool` uses this reading and does not start a
+    Claude process. Pass a value returned by :func:`parse_host_plan_usage`.
+    """
+    global _HOST_CLAUDE_USAGE
+    if usage is not None and not isinstance(usage, HostClaudeUsage):
+        raise TypeError("usage must be HostClaudeUsage or None")
+    _HOST_CLAUDE_USAGE = usage
+
+
+def _read_host_claude_pool(
+    usage: HostClaudeUsage, spec: ConserveSpec, *, now: float
+) -> Budget:
+    if usage.status != "ok":
+        note = usage.note or f"host usage status is {usage.status}"
+        return Budget(
+            status=STATUS_NO_DATA,
+            pool=spec.pool,
+            detail=f"desktop account ({usage.plan or 'unknown plan'}): {note}",
+        )
+
+    return _read_claude_windows(
+        usage.windows, spec, now=now, account="desktop account", plan=usage.plan
+    )
+
+
+def _read_claude_windows(
+    windows: Mapping[str, Tuple[float, int]], spec: ConserveSpec, *, now: float,
+    account: str, plan: Optional[str] = None,
+) -> Budget:
+    applicable = [key for key in ("five_hour", "seven_day") if key in windows]
+    if spec.pool == POOL_MODEL_SCOPED and spec.display_name:
+        wanted = spec.display_name.strip().casefold()
+        applicable.extend(
+            key for key in windows
+            if key not in {"five_hour", "seven_day"} and key.casefold() == wanted
+        )
+    readings: list[tuple[float, Budget, str]] = []
+    for key in applicable:
+        used, resets_at = windows[key]
+        seconds = _CLAUDE_WINDOW_SECONDS.get(key, _CLAUDE_WINDOW_SECONDS[POOL_MODEL_SCOPED])
+        result = _verdict(key, used, resets_at, seconds, now=now)
+        if result.status != STATUS_NO_DATA:
+            pace = (result.remaining or 0.0) / (result.window_remaining or 1.0)
+            readings.append((pace, result, key))
+    if not readings:
+        return Budget(
+            status=STATUS_NO_DATA,
+            pool=spec.pool,
+            detail=(f"{account} ({plan or 'unknown plan'}): no applicable unreset usage windows"
+                    if plan is not None else f"{account}: no applicable unreset usage windows"),
+        )
+    exhausted = [row for row in readings if row[1].status == STATUS_OUT_OF_QUOTA]
+    _pace, binding, key = min(exhausted or readings, key=lambda row: row[0])
+    account_detail = f"{account} ({plan or 'unknown plan'})" if plan is not None else account
+    return Budget(
+        status=binding.status,
+        pool=spec.pool,
+        detail=(
+            f"{account_detail}: "
+            f"{(binding.remaining or 0.0) * 100:.0f}% of {key} remaining, "
+            f"{(binding.window_remaining or 0.0) * 100:.0f}% of window left (binding)"
+        ),
+        remaining=binding.remaining,
+        window_remaining=binding.window_remaining,
+        resets_at=binding.resets_at,
+    )
 
 # Window lengths for the claude pools, which -- unlike codex -- state the
 # window only in the key name. `model_scoped` entries are rendered by Claude
@@ -59,11 +216,14 @@ _CLAUDE_WINDOW_SECONDS = {
     POOL_MODEL_SCOPED: 7 * _DAY,
 }
 
-CLAUDE_SNAPSHOT = (
-    Path.home() / ".claude" / "plugins" / "data" / "plugins-kit"
-    / "claude-ui-kit" / "rate-limits.json"
+CLAUDE_PROCESS_USAGE_THROTTLE_SECONDS = 120
+"""Maximum age for a successful process usage read before refreshing it."""
+
+_CLAUDE_PROCESS_USAGE_CACHE = "claude-process-usage.json"
+_CLAUDE_USAGE_ARGV = (
+    "claude", "--setting-sources", "", "--strict-mcp-config", "--mcp-config",
+    '{"mcpServers":{}}', "-p", "/usage", "--output-format", "json",
 )
-"""Where claude-ui-kit's statusline drops its ``rate_limits`` copy."""
 
 CODEX_SESSIONS_DIR = Path.home() / ".codex" / "sessions"
 """Root of codex's session rollouts, whose newest file carries the latest
@@ -109,9 +269,9 @@ un-zoned -- see :func:`_parse_reset_text`."""
 def _epoch(value: object) -> Optional[int]:
     """Read a reset timestamp in either shape the payloads use.
 
-    The on-disk claude snapshot carries an integer epoch; ``model_scoped``
-    entries carry an ISO 8601 string. Both are the same fact, and a reader
-    that handles only one silently loses the pool that uses the other.
+    Claude usage payloads carry either an integer epoch or an ISO 8601 string.
+    Both are the same fact, and a reader that handles only one silently loses
+    the pool that uses the other.
     """
     if isinstance(value, bool):
         return None
@@ -132,8 +292,8 @@ def _epoch(value: object) -> Optional[int]:
 def _used_percentage(window: Mapping[str, Any]) -> Optional[float]:
     """Read percent-used under either name the two payload shapes use.
 
-    The statusline snapshot says ``used_percentage``; ``model_scoped`` entries
-    and codex both say ``utilization`` / ``used_percent``. All three are a
+    Claude and codex usage payloads say ``utilization`` / ``used_percent``;
+    older Claude payloads may say ``used_percentage``. All three are a
     percentage on the same 0-100 scale.
     """
     for key in ("used_percentage", "utilization", "used_percent"):
@@ -186,86 +346,170 @@ def _load_json(path: Path) -> Optional[Any]:
         return None
 
 
-def _read_model_scoped(
-    rate_limits: Mapping[str, Any], display_name: Optional[str]
-) -> Tuple[Optional[Mapping[str, Any]], Optional[str]]:
-    """Pick one entry out of the ``model_scoped`` array by its label.
+def _claude_config_path() -> Path:
+    """Return the config file whose login supplies this process's usage."""
+    config_dir = Path(os.environ["CLAUDE_CONFIG_DIR"]) if os.environ.get("CLAUDE_CONFIG_DIR") else Path.home()
+    return config_dir / ".claude.json"
 
-    Returns ``(window, error)``. The array is additive and present only when
-    the server emits it, so its absence is an ordinary no-data outcome rather
-    than a defect.
-    """
-    buckets = rate_limits.get(POOL_MODEL_SCOPED)
-    if not isinstance(buckets, list) or not buckets:
-        return None, "no 'model_scoped' buckets in the snapshot (the server emits them for some accounts only)"
-    if display_name is None:
-        # Unreachable through parse_conserve_usage, which refuses this pairing;
-        # kept because read_claude_pool accepts a hand-built ConserveSpec too.
-        return None, "pool 'model_scoped' needs a 'display_name' to select a bucket"
-    wanted = display_name.strip().lower()
-    for bucket in buckets:
-        if not isinstance(bucket, Mapping):
+
+def _claude_process_cache_path(config_path: Optional[Path] = None, account_uuid: Optional[str] = None) -> Path:
+    """Return a throttle-cache path isolated to one Claude config and account."""
+    root = os.environ.get("CLAUDE_BOOTSTRAP_DATA_ROOT")
+    base = Path(root) if root else Path(os.path.expanduser("~")) / ".claude" / "plugins" / "data"
+    config_path = config_path or _claude_config_path()
+    if account_uuid is None:
+        config = _load_json(config_path)
+        usage = config.get("cachedUsageUtilization") if isinstance(config, Mapping) else None
+        candidate = usage.get("accountUuid") if isinstance(usage, Mapping) else None
+        account_uuid = candidate if isinstance(candidate, str) and candidate else None
+    identity = f"{config_path.resolve()}\0{account_uuid or ''}"
+    key = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
+    return base / "plugins-kit" / "llm-scripting-kit" / key / _CLAUDE_PROCESS_USAGE_CACHE
+
+
+def _parse_claude_utilization(payload: Any, *, fetched_after: float) -> Mapping[str, Tuple[float, int]]:
+    if not isinstance(payload, Mapping):
+        raise ValueError("Claude config must be a JSON object")
+    cached = payload.get("cachedUsageUtilization")
+    if not isinstance(cached, Mapping):
+        raise ValueError("Claude config has no 'cachedUsageUtilization'")
+    fetched_at = cached.get("fetchedAtMs")
+    if isinstance(fetched_at, bool) or not isinstance(fetched_at, (int, float)):
+        raise ValueError("Claude cachedUsageUtilization has invalid 'fetchedAtMs'")
+    if fetched_at < fetched_after * 1000:
+        raise ValueError("Claude cachedUsageUtilization 'fetchedAtMs' predates this /usage run")
+    utilization = cached.get("utilization")
+    if not isinstance(utilization, Mapping):
+        raise ValueError("Claude cachedUsageUtilization has no 'utilization' object")
+    windows: dict[str, Tuple[float, int]] = {}
+    for key in ("five_hour", "seven_day"):
+        raw = utilization.get(key)
+        if raw is None:
             continue
-        label = bucket.get("display_name")
-        if isinstance(label, str) and label.strip().lower() == wanted:
-            return bucket, None
-    labels = ", ".join(
-        sorted(
-            str(b.get("display_name"))
-            for b in buckets
-            if isinstance(b, Mapping) and b.get("display_name")
-        )
-    ) or "<none>"
-    return None, f"no 'model_scoped' bucket named {display_name!r} (present: {labels})"
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Claude utilization window '{key}' must be an object or null")
+        used = _used_percentage(raw)
+        reset = _epoch(raw.get("resets_at"))
+        if used is None or not math.isfinite(used) or not 0 <= used <= 100 or reset is None:
+            raise ValueError(f"Claude utilization window '{key}' has invalid utilization or resets_at")
+        windows[key] = (used, reset)
+    limits = cached.get("limits", [])
+    if not isinstance(limits, list):
+        raise ValueError("Claude cachedUsageUtilization 'limits' must be a list")
+    for index, item in enumerate(limits):
+        if not isinstance(item, Mapping):
+            raise ValueError(f"Claude usage limit {index} must be an object")
+        kind, group, scope = item.get("kind"), item.get("group"), item.get("scope")
+        key = None
+        if isinstance(scope, Mapping):
+            model = scope.get("model")
+            if isinstance(model, Mapping) and isinstance(model.get("display_name"), str):
+                key = model["display_name"].strip()
+        if key is None and isinstance(kind, str) and isinstance(group, str):
+            kind_group = f"{kind} {group}".casefold()
+            if "five_hour" in kind_group or "session" in kind_group:
+                key = "five_hour"
+            elif "weekly_all" in kind_group:
+                key = "seven_day"
+        if not key:
+            continue
+        used = item.get("percent_precise", item.get("percent"))
+        reset = _epoch(item.get("resets_at"))
+        if isinstance(used, bool) or not isinstance(used, (int, float)) or not math.isfinite(float(used)) or not 0 <= float(used) <= 100 or reset is None:
+            raise ValueError(f"Claude usage limit {index} has invalid percent or resets_at")
+        windows[key] = (float(used), reset)
+    return MappingProxyType(windows)
+
+
+def _write_claude_process_cache(path: Path, windows: Mapping[str, Tuple[float, int]], captured_at: float,
+                                config_path: Path, account_uuid: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump({"captured_at": captured_at, "config_path": str(config_path.resolve()),
+                "account_uuid": account_uuid, "windows": {
+                key: {"percent_used": value[0], "resets_at": value[1]}
+                for key, value in windows.items()
+            }}, stream, sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+
+
+def _read_claude_process_windows() -> Tuple[Optional[Mapping[str, Tuple[float, int]]], Optional[str]]:
+    config_path = _claude_config_path()
+    current_config = _load_json(config_path)
+    current_usage = current_config.get("cachedUsageUtilization") if isinstance(current_config, Mapping) else None
+    account_uuid = current_usage.get("accountUuid") if isinstance(current_usage, Mapping) else None
+    account_uuid = account_uuid if isinstance(account_uuid, str) and account_uuid else None
+    path = _claude_process_cache_path(config_path, account_uuid)
+    now = time.time()
+    cached = _load_json(path)
+    if isinstance(cached, Mapping):
+        captured_at, raw_windows = cached.get("captured_at"), cached.get("windows")
+        if (cached.get("config_path") == str(config_path.resolve())
+                and account_uuid is not None and cached.get("account_uuid") == account_uuid
+                and isinstance(captured_at, (int, float)) and not isinstance(captured_at, bool)
+                and 0 <= now - captured_at < CLAUDE_PROCESS_USAGE_THROTTLE_SECONDS
+                and isinstance(raw_windows, Mapping)):
+            try:
+                windows = {key: (float(value["percent_used"]), int(value["resets_at"]))
+                           for key, value in raw_windows.items() if isinstance(key, str)
+                           and isinstance(value, Mapping)}
+                if len(windows) == len(raw_windows):
+                    return MappingProxyType(windows), None
+            except (TypeError, ValueError, OverflowError):
+                pass
+    started_at = time.time()
+    env = _claude_child_env()
+    try:
+        completed = subprocess.run(list(_CLAUDE_USAGE_ARGV), timeout=60, env=env,
+                                   capture_output=True, text=True, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"Claude /usage command failed: {exc}"
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or f"exit status {completed.returncode}").strip()
+        return None, f"Claude /usage command exited {completed.returncode}: {detail}"
+    try:
+        result = json.loads(completed.stdout)
+    except (TypeError, ValueError) as exc:
+        return None, f"Claude /usage command returned malformed JSON: {exc}"
+    if not isinstance(result, Mapping) or result.get("local_command") != "usage":
+        return None, "Claude /usage command result is missing local_command 'usage'"
+    try:
+        config_payload = json.loads(config_path.read_text(encoding="utf-8"))
+        windows = _parse_claude_utilization(config_payload, fetched_after=started_at)
+    except (OSError, ValueError) as exc:
+        return None, f"Could not read Claude's refreshed usage cache: {exc}"
+    usage = config_payload.get("cachedUsageUtilization")
+    refreshed_account = usage.get("accountUuid") if isinstance(usage, Mapping) else None
+    if not isinstance(refreshed_account, str) or not refreshed_account:
+        return None, "Claude refreshed usage cache has no accountUuid"
+    try:
+        _write_claude_process_cache(_claude_process_cache_path(config_path, refreshed_account), windows,
+                                    time.time(), config_path, refreshed_account)
+    except OSError as exc:
+        return None, f"Could not cache Claude process usage: {exc}"
+    return windows, None
 
 
 def read_claude_pool(
-    spec: ConserveSpec, *, now: Optional[float] = None, snapshot: Optional[Path] = None
+    spec: ConserveSpec, *, now: Optional[float] = None
 ) -> Budget:
-    """Verdict for a claude entry, read from the statusline snapshot."""
+    """Verdict for host supplied usage or the process caller's live Claude login."""
     moment = time.time() if now is None else now
-    path = CLAUDE_SNAPSHOT if snapshot is None else snapshot
-    data = _load_json(path)
-    if not isinstance(data, Mapping):
-        return Budget(
-            status=STATUS_NO_DATA, pool=spec.pool,
-            detail=f"no readable claude usage snapshot at {path}",
-        )
-    rate_limits = data.get("rate_limits")
-    if not isinstance(rate_limits, Mapping):
-        return Budget(
-            status=STATUS_NO_DATA, pool=spec.pool,
-            detail=f"claude usage snapshot at {path} carries no 'rate_limits'",
-        )
-
-    if spec.pool == POOL_MODEL_SCOPED:
-        window, error = _read_model_scoped(rate_limits, spec.display_name)
-        if window is None:
-            return Budget(status=STATUS_NO_DATA, pool=spec.pool, detail=error or "no bucket")
-    else:
-        candidate = rate_limits.get(spec.pool)
-        if not isinstance(candidate, Mapping):
-            known = ", ".join(sorted(k for k, v in rate_limits.items() if isinstance(v, Mapping))) or "<none>"
-            return Budget(
-                status=STATUS_NO_DATA, pool=spec.pool,
-                detail=f"no '{spec.pool}' window in the claude snapshot (present: {known})",
-            )
-        window = candidate
-
-    used = _used_percentage(window)
-    resets_at = _epoch(window.get("resets_at"))
-    if used is None or resets_at is None:
-        return Budget(
-            status=STATUS_NO_DATA, pool=spec.pool,
-            detail=f"claude window '{spec.pool}' is missing a usage percentage or a reset time",
-        )
-    window_seconds = _CLAUDE_WINDOW_SECONDS.get(spec.pool)
-    if window_seconds is None:
-        return Budget(
-            status=STATUS_NO_DATA, pool=spec.pool,
-            detail=f"no known window length for claude pool '{spec.pool}'",
-        )
-    return _verdict(spec.pool, used, resets_at, window_seconds, now=moment)
+    if _HOST_CLAUDE_USAGE is not None:
+        return _read_host_claude_pool(_HOST_CLAUDE_USAGE, spec, now=moment)
+    windows, error = _read_claude_process_windows()
+    if windows is None:
+        return Budget(status=STATUS_NO_DATA, pool=spec.pool, detail=error or "Claude process usage unavailable")
+    return _read_claude_windows(windows, spec, now=moment, account="process account")
 
 
 def _newest_codex_rollout(sessions_dir: Path) -> Optional[Path]:
@@ -527,8 +771,11 @@ def read_codex_pool(
 
 
 __all__ = [
-    "CLAUDE_SNAPSHOT",
+    "CLAUDE_PROCESS_USAGE_THROTTLE_SECONDS",
     "CODEX_SESSIONS_DIR",
+    "HostClaudeUsage",
+    "parse_host_plan_usage",
     "read_claude_pool",
     "read_codex_pool",
+    "use_host_claude_usage",
 ]

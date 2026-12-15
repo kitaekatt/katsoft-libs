@@ -50,6 +50,12 @@
     {"name": "llm_kit.dispatch.seats.Seat", "status": "public"},
     {"name": "llm_kit.dispatch.seats.SeatsResult", "status": "public"},
     {"name": "llm_kit.registry.conserve.Budget", "status": "public"},
+    {"name": "llm_kit.adapters.usage_sources.HostClaudeUsage", "status": "public"},
+    {"name": "llm_kit.adapters.usage_sources.parse_host_plan_usage", "status": "public"},
+    {"name": "llm_kit.adapters.usage_sources.use_host_claude_usage", "status": "public"},
+    {"name": "llm_kit.schema.formats.CLAUDE_HOST_USAGE_V1", "status": "public"},
+    {"name": "llm_kit.schema.formats.CLAUDE_PROCESS_USAGE_CACHE_V1", "status": "public"},
+    {"name": "llm_kit.adapters.usage_sources.CLAUDE_PROCESS_USAGE_THROTTLE_SECONDS", "status": "public"},
     {
       "name": "llm_kit.jobs.supervisor.JobProcessSpec",
       "status": "public"

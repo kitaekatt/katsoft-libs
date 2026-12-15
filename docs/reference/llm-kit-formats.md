@@ -32,6 +32,14 @@ The budget's optional `observed_halt` boolean distinguishes dispatch failures fr
 Earlier pins without the boolean still count as observed halts when their dispatch detail identifies the halt.
 Reading another session's cache applies no verdict. The cache location and session-key rules are unchanged.
 
+## Desktop-host Claude usage (`llm-kit.claude-host-usage/v1`)
+
+The CLI option `llm-kit models describe --claude-usage PATH` reads either a plan object or a whole `get_usage` result. The schema is `claude-host-usage.v1.schema.json` (`CLAUDE_HOST_USAGE_V1`). The boundary accepts `ok`, `not_applicable` and `unavailable` statuses. An `ok` plan may contain `windows` with `label`, numeric `percentUsed` from 0 to 100 and parseable `resetsAt`; unknown string labels are ignored. The reader recognizes all-model weekly, per-model weekly, and five-hour/session labels. The orchestrator's reading is process-scoped and takes precedence until cleared.
+
+## Claude process usage throttle (`llm-kit.claude-process-usage-cache/v1`)
+
+The process reader caches only successfully parsed windows from Claude Code's own config cache. `captured_at` records the refresh time, and `windows` maps a window name or model display name to `percent_used` and `resets_at`. The schema is `claude-process-usage-cache.v1.schema.json` (`CLAUDE_PROCESS_USAGE_CACHE_V1`). llm-kit reuses this cache only for the named 120-second throttle; a failed refresh returns no data.
+
 Some llm-kit files have readers in more than one language. Each of these formats has one format id, one JSON Schema in the package `llm_kit.schema.formats`, and one shared cases file under `tests/formats/`. Every reader, in every language, must pass every case of its format. This page is the contract. When this page, a schema and a case disagree, the case is correct; fix the page or the schema.
 
 | Format id | Schema (in `llm_kit/schema/formats/`) | Python reader | Shared cases |
@@ -53,6 +61,8 @@ Some llm-kit files have readers in more than one language. Each of these formats
 | `llm-kit.graph-catalog/v1` | `graph-catalog.v1.schema.json` | `llm_kit.graph.render.page` (`render_page` validates every catalog it draws; `llm_kit.graph.render.catalog` writes it) | `tests/formats/graph-catalog/cases.json` (`documents`) |
 | `llm-kit.graph-catalog/v2` | `graph-catalog.v2.schema.json` | `llm_kit.graph.render.page` (`render_page`; the browser script draws what it embeds), written by `llm_kit.graph.render.labels` | `tests/formats/graph-catalog/cases.v2.json` (`documents`) |
 | `llm-kit.graph-labels/v1` | `graph-labels.v1.schema.json` | `llm_kit.graph.render.labels` | `tests/formats/graph-labels/cases.json` (`documents`) |
+| `llm-kit.claude-host-usage/v1` | `claude-host-usage.v1.schema.json` | `llm_kit.adapters.usage_sources`, `llm_kit.cli.models` | `tests/llm-kit/test_claude_host_usage.py` (reader shapes) |
+| `llm-kit.claude-process-usage-cache/v1` | `claude-process-usage-cache.v1.schema.json` | `llm_kit.adapters.usage_sources` | `tests/llm-kit/test_claude_process_usage.py` (cache reader and writer) |
 
 `llm_kit.schema.formats.load_schema(format_id)` returns a schema. `llm_kit.schema.formats.SCHEMA_FILES` maps each format id to its file. The file's `$id` is the format id.
 

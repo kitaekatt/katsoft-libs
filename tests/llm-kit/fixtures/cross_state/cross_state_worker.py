@@ -568,7 +568,8 @@ def _environ(session: Optional[str]) -> dict:
 
 def op_verdict_info(a: dict) -> dict:
     mod = usage_mod()
-    return {"cache": str(mod.VERDICT_CACHE), "claude_snapshot": str(mod.CLAUDE_SNAPSHOT)}
+    source = imp("llm_kit.adapters.usage_sources") if SIDE == "final" else mod
+    return {"cache": str(mod.VERDICT_CACHE), "claude_process_usage_cache": str(source._claude_process_cache_path())}
 
 
 def op_verdict_halt(a: dict) -> dict:

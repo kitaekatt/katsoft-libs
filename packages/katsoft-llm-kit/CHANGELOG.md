@@ -2,6 +2,23 @@
 
 Each released version has one entry. The quality bar is in the repository's root `AGENTS.md`, "Quality bar". An entry records which bar lines pass for the pieces that version adds or changes.
 
+## 1.50.0
+
+Claude pacing uses the desktop account's host reading when supplied by the orchestrator. Process callers refresh their own login with `claude -p /usage`; the statusline snapshot is not a usage source.
+
+- `parse_host_plan_usage` validates and normalizes host plan windows, and `use_host_claude_usage` sets or clears the process-scoped reading. `read_claude_pool` evaluates applicable five-hour, all-model weekly and matching model weekly windows and binds to the least remaining pace; unavailable host status returns no data with its note.
+- Process reads run Claude Code with plugins, hooks and MCP disabled, require the local `/usage` result and a config-cache timestamp from that run, then atomically cache parsed windows for a 120-second throttle. A failed refresh returns no data even when an older throttle cache exists. Host and process readings use the same window selection and pacing verdict. The public `CLAUDE_SNAPSHOT` name was removed.
+- `llm-kit models describe --claude-usage PATH` accepts a plan JSON object or a whole `get_usage` result and reports malformed input as a configuration error.
+- `llm-kit.claude-process-usage-cache/v1` defines the atomic 120-second process cache and is checked by its reader and writer tests.
+- Line 1: pass; `HostClaudeUsage`, `parse_host_plan_usage`, `use_host_claude_usage`, and `CLAUDE_PROCESS_USAGE_THROTTLE_SECONDS` are documented; the removed `CLAUDE_SNAPSHOT` is no longer exported.
+- Line 2: pass; package version is `1.50.0` and this entry records the change.
+- Line 3: pass; `test_claude_host_usage.py` covers parsing, host precedence, applicable window binding, unavailable status, CLI input shapes and ranking; `test_claude_process_usage.py` covers result validation, cache provenance, failed refresh, throttle, five-hour binding and model-scoped Fable usage.
+- Line 4: pass; the implementation adds generic Claude host usage support and synthetic tests only.
+- Line 5: pass; no example behavior changed; package examples remain plain Python.
+- Line 6: pass; `llm-kit.claude-host-usage/v1` documents both accepted JSON shapes, and `test_claude_host_usage.py` validates each reader shape against the schema; `llm-kit.claude-process-usage-cache/v1` validates process cache reads and writes.
+- Line 7: pass; existing adapter and CLI pieces are updated before adoption.
+- Line 8: pass; the spawn test checks the exact `/usage` argv and proves the child environment removes `CLAUDECODE`; the reader tests assert failed refreshes return no number and cache provenance is current-run-only.
+
 ## 1.49.0
 
 Every caller's `describe` treats usage headroom as a binding route choice. Usable reset entries stay first. Among the remaining declaration blocks, unpaced local entries keep their positions; paced entries fill the other positions in descending pace, then unpaced subscription, metered, or unknown-cost entries remain in declaration order. A positive remaining reading about to reset outranks ordinary pace values while still rendering as "about to reset". Front-door groups move as a unit according to their declared entry.

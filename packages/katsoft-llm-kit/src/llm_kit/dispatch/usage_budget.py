@@ -38,12 +38,8 @@ WHERE THE NUMBERS COME FROM, and what is deliberately not used. Both sources
 are files a harness already wrote for its own reasons; nothing here
 authenticates, and nothing here reads a credential:
 
-- **claude** -- ``~/.claude/plugins/data/plugins-kit/claude-ui-kit/rate-limits.json``,
-  the snapshot claude-ui-kit's statusline drops on every render. The statusline
-  hook payload is the only surface on which Claude Code emits ``rate_limits``
-  at all, so that snapshot is the whole of what a script can see. This is a
-  FILE CONTRACT, not an import edge: the file is optional, its absence is a
-  supported state, and neither plugin depends on the other.
+- **claude** -- process callers refresh their own Claude Code usage with
+  ``claude -p /usage``; the orchestrator can supply its desktop account reading.
 - **codex** -- the newest session rollout under ``~/.codex/sessions/``, whose
   ``token_count`` events carry a ``rate_limits`` object with ``used_percent``,
   ``window_minutes`` and ``resets_at``. Written by codex itself as a side
@@ -121,7 +117,7 @@ _VERDICT_LOCK = threading.Lock()
 process cannot lose each other's updates (an observed halt included). It does
 not order separate processes."""
 
-# The raw readers (the claude snapshot and codex rollout readers, their helpers
+# The raw readers (the claude process and codex rollout readers, their helpers
 # and their path constants) live in llm_kit.adapters.usage_sources; the pacing
 # policy below reads them from there. Each reader name is still readable,
 # settable and deletable on THIS module, and each access acts on the
@@ -130,10 +126,10 @@ not order separate processes."""
 # changes what the policy below reads and what the codex backend reads, as it
 # did when the readers were defined here.
 _READER_NAMES = frozenset({
-    "_HOUR", "_DAY", "_CLAUDE_WINDOW_SECONDS", "CLAUDE_SNAPSHOT",
+    "_HOUR", "_DAY", "_CLAUDE_WINDOW_SECONDS", "CLAUDE_PROCESS_USAGE_THROTTLE_SECONDS",
     "CODEX_SESSIONS_DIR", "_PACE_EPSILON", "_CODEX_TAIL_BYTES",
     "_CODEX_EXHAUSTION_LATCH_SECONDS", "_RESET_TEXT_RE", "_epoch",
-    "_used_percentage", "_verdict", "_load_json", "_read_model_scoped",
+    "_used_percentage", "_verdict", "_load_json",
     "read_claude_pool", "_newest_codex_rollout", "_CodexRateLimitReading",
     "_last_codex_rate_limits", "_find_rate_limits",
     "_find_usage_limit_message", "_parse_reset_text", "read_codex_pool",
@@ -457,7 +453,7 @@ __all__ = [
     "POOL_SEVEN_DAY",
     "POOL_MODEL_SCOPED",
     "POOL_PRIMARY",
-    "CLAUDE_SNAPSHOT",
+    "CLAUDE_PROCESS_USAGE_THROTTLE_SECONDS",
     "CODEX_SESSIONS_DIR",
     "VERDICT_CACHE",
     "Budget",
