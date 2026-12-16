@@ -130,13 +130,13 @@ DEFAULT_MODEL_CONFIG = {
             "harness": "codex", "model": "gpt-6-luna", "effort": "high",
             "tier": 2, "family": "openai",
         },
-        # Astra (gpt-6-astra) is OpenAI's frontier tier, a peer of fable, so
+        # Astra (gpt-6.3-astra) is OpenAI's frontier tier, a peer of fable, so
         # tier 4. A ChatGPT-plan account cannot call it (the Codex CLI answers
         # 400 invalid_request_error), and reachability.check_harness tests only
         # that the codex CLI exists, so routing does not skip it on such an
         # account.
         "astra": {
-            "harness": "codex", "model": "gpt-6-astra", "effort": "high",
+            "harness": "codex", "model": "gpt-6.3-astra", "effort": "high",
             "tier": 4, "family": "openai",
         },
         # OpenRouter models as ENTRIES. A declaration names registry ids, so

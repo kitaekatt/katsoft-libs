@@ -2,6 +2,17 @@
 
 Each released version has one entry. The quality bar is in the repository's root `AGENTS.md`, "Quality bar". An entry records which bar lines pass for the pieces that version adds or changes.
 
+## 1.51.1
+
+The shipped `astra` registry entry resolves to `gpt-6.3-astra`, the model the Codex catalogue (fetched 2026-12-16, Codex CLI 0.178.0) ranks first ("Our most capable and intuitive model."). It was `gpt-6-astra`, which the same catalogue lists as a previous generation.
+
+- `gpt-6.3-astra` has a model profile with the same menu as the older Astra ids (low through ultra). The catalogue also lists a `persistent` level for it; that level is not on `EFFORT_SCALE`, so it is not offered. `gpt-6.2-astra` and `gpt-6-astra` stay listed as older generations.
+- `sol` (`gpt-6.1-sol`) and `luna` are unchanged.
+- Line 1: pass; no public name changes. Line 2: pass; package version is `1.51.1` and this entry records the change.
+- Line 3: pass; `test_model_profiles.py` pins the `gpt-6.3-astra` menu and `test_model_catalog.py` pins the shipped astra seat.
+- Line 4: pass; the change is a public model id. Line 5: pass; no example changes. Line 6: pass; no file format changes (the catalog golden hashes change with the model id). Line 7: pass; an existing registry entry is updated. Line 8: pass; no security property changes.
+- The live Claude suite (`docs/reference/package-release.md` step 4) did not run: no file under `adapters/` or a Claude spawn path changed.
+
 ## 1.51.0
 
 A per-entry usage `reserve` replaces `reset_mode`. `reserve` is a number from 0 to 100 (default 0) at harness or model scope in `model-overrides.yaml`: the percent of every usage window held back for the user. A paced entry's remaining share in each window (five-hour, weekly, per-model) is reduced by that many points before pace and usability are computed, so the window closest to running out after the reserve binds. At 0 behavior is unchanged. At 100 a paced entry is never usable. Unpaced entries ignore it.

@@ -200,7 +200,7 @@
           "id": "astra",
           "kind": "harness",
           "label": "Astra",
-          "model": "gpt-6-astra",
+          "model": "gpt-6.3-astra",
           "modes": [
             "completion",
             "workspace"
@@ -315,7 +315,7 @@
           "model": "luna"
         }
       },
-      "sha256": "db1d400a0a7d890e2df2ff79e0e9406f0106c6b16f51df2244dd855f17ca454d"
+      "sha256": "c2a2eb7208cf5cc1e6d757edcd677251d585aad466e124ef7d8020e841df6cbe"
     }
   }
 }

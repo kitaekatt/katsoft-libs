@@ -48,6 +48,7 @@ def test_every_profile_cites_its_source_and_day():
     [
         ("codex", "gpt-6.1-sol", LOW_TO_ULTRA),
         ("codex", "gpt-6-sol", LOW_TO_ULTRA),
+        ("codex", "gpt-6.3-astra", LOW_TO_ULTRA),
         ("codex", "gpt-6-astra", LOW_TO_ULTRA),
         ("codex", "gpt-6-luna", LOW_TO_MAX),
         ("claude", "claude-sonnet-5-5", LOW_TO_MAX),
@@ -214,7 +215,7 @@ default: or-deepseek
 models:
   or-deepseek: {base_url: https://openrouter.ai/api/v1, model: deepseek/deepseek-v4.1-flash, effort_style: top-level, key_env: OPENROUTER_API_KEY}
   or-other: {base_url: https://openrouter.ai/api/v1, model: deepseek/not-measured, effort_style: top-level, key_env: OPENROUTER_API_KEY}
-  astra: {harness: codex, model: gpt-6-astra, tier: 4, family: openai}
+  astra: {harness: codex, model: gpt-6.3-astra, tier: 4, family: openai}
 """
 
 

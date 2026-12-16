@@ -34,7 +34,7 @@ default: or-deepseek
 models:
   or-deepseek: {base_url: https://openrouter.ai/api/v1, model: deepseek/deepseek-v4.1-flash, effort_style: top-level, key_env: OPENROUTER_API_KEY, billing: {mode: provider-reported}}
   or-nostyle: {base_url: https://openrouter.ai/api/v1, model: deepseek/deepseek-v4.1-flash, key_env: OPENROUTER_API_KEY}
-  astra: {harness: codex, model: gpt-6-astra, tier: 4, family: openai}
+  astra: {harness: codex, model: gpt-6.3-astra, tier: 4, family: openai}
 """
 
 #: The first customer's file: ids, labels and order are theirs.
@@ -49,7 +49,7 @@ _CUSTOMER = {
          "request_defaults": {"extras": {"provider": {"sort": "latency"}}}},
         {"id": "sol", "label": "Sol", "endpoint": "sol", "model": "gpt-6.1-sol"},
         {"id": "opus", "label": "Opus", "endpoint": "opus", "model": "claude-opus-5-5"},
-        {"id": "astra", "label": "Astra", "endpoint": "astra", "model": "gpt-6-astra",
+        {"id": "astra", "label": "Astra", "endpoint": "astra", "model": "gpt-6.3-astra",
          "efforts": ["medium", "high", "ultra"]},
         {"id": "fable", "label": "Fable", "endpoint": "fable", "model": "claude-fable-5-1"},
         {"id": "gpt-6-sol", "label": "gpt-6-sol", "endpoint": "sol", "model": "gpt-6-sol"},
@@ -389,5 +389,5 @@ def test_catalog_golden_with_an_override(project, capsys, tmp_path, monkeypatch)
 def test_shipped_defaults_include_the_astra_seat():
     entry = DEFAULT_MODEL_CONFIG["endpoints"]["astra"]
     assert entry["harness"] == "codex"
-    assert entry["model"] == "gpt-6-astra"
+    assert entry["model"] == "gpt-6.3-astra"
     assert entry["tier"] == 4

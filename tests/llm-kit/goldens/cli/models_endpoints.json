@@ -674,7 +674,7 @@
           "effort": "high",
           "harness": "codex",
           "kind": "harness",
-          "model": "gpt-6-astra",
+          "model": "gpt-6.3-astra",
           "name": null
         },
         "cdx": {
