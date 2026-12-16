@@ -488,6 +488,15 @@
       "version": "1.51.0",
       "wheel_sha256": "d0a6167d7e91317867f5a8822b66500dea65abbce07b75c386949f5b76120c1a"
     },
+    "1.51.1": {
+      "commit": "f9f5678139e630bc4c6cd71ddff6354e361482e9",
+      "filename": "katsoft_llm_kit-1.51.1-py3-none-any.whl",
+      "tag": "katsoft-llm-kit-v1.51.1",
+      "tag_url": "https://github.com/kitaekatt/katsoft-libs/tree/katsoft-llm-kit-v1.51.1",
+      "verified_at": "2026-12-16T22:07:23Z",
+      "version": "1.51.1",
+      "wheel_sha256": "ab7d0544300e0add7d82930553e9ed7a329bb770f4a8f45747d678eb65ae8071"
+    },
     "1.6.0": {
       "commit": "e07d53a3b0c1e574b369f810ed4dd20d798c7b38",
       "filename": "katsoft_llm_kit-1.6.0-py3-none-any.whl",
