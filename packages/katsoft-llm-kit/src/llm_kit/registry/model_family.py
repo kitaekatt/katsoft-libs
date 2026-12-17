@@ -89,13 +89,18 @@ class ModelResolutionError(Exception):
     :func:`parse_catalog` and the catalogue reader. It is deliberately not an
     ``EndpointResolveError``: an entry that exists but cannot be resolved here is
     unavailable, not unknown.
+
+    ``identity_changed`` is True only for the ``catalog-unverified`` refusal of
+    a cache whose account identity changed during the read (another Codex
+    session rewrote it); the catalogue reader retries that one refusal once.
     """
 
-    def __init__(self, reason: str, message: str) -> None:
+    def __init__(self, reason: str, message: str, *, identity_changed: bool = False) -> None:
         if reason not in REASONS:
             raise ValueError(f"unknown model resolution reason {reason!r}")
         super().__init__(message)
         self.reason = reason
+        self.identity_changed = identity_changed
 
 
 @dataclass(frozen=True)
@@ -367,6 +372,7 @@ def accept_snapshot(
             REASON_CATALOG_UNVERIFIED,
             "the Codex model catalogue could not be verified: another Codex account "
             "rewrote the catalogue cache while it was being read; retry",
+            identity_changed=True,
         )
     if models != cached_models:
         raise ModelResolutionError(

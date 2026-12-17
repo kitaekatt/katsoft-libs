@@ -2,6 +2,16 @@
 
 Each released version has one entry. The quality bar is in the repository's root `AGENTS.md`, "Quality bar". An entry records which bar lines pass for the pieces that version adds or changes.
 
+## 2.0.1
+
+The Codex catalogue reader retries one refusal once: a cache whose account identity changed during the read. `codex debug models` refetches and rewrites `models_cache.json` whenever the cache carries another identity than its own, so on a machine where Codex sessions with different identities share one `CODEX_HOME`, a read that follows another session's write saw the identity change and refused, and a dispatch failed intermittently. The second read starts from this CLI's own identity.
+
+- `ModelResolutionError.identity_changed` is True only for the identity-change refusal of `accept_snapshot`; `read_codex_catalog` runs the whole read once more (identity before, `codex --version`, `codex debug models`, cache read) on that refusal and accepts only a second read that passes every check. A second identity change refuses as before. No other refusal is retried.
+- Line 1: pass; `identity_changed` is a keyword attribute of an existing public class and is documented there. Line 2: pass; package version is `2.0.1` and this entry records the change.
+- Line 3: pass; `test_codex_catalog.py` covers an identity change on the first read only (accepted after one retry), on both reads (refused after two reads) and a refusal that is not retried.
+- Line 4: pass; the tests use synthetic catalogues. Line 5: pass; no example changes. Line 6: pass; no file format changes. Line 7: pass; the existing reader is updated in place. Line 8: pass; a catalogue is still accepted only when one read is self-consistent.
+- Live Claude suite (`docs/reference/package-release.md` step 4, `adapters/` changed): 10 passed on Claude Code 2.1.352.
+
 ## 2.0.0
 
 Shipped Codex defaults use the newest model of their line instead of a pinned version. The `sol`, `luna` and `astra` registry entries declare `model_family` (`sol`, `luna`, `astra`) and no `model`. When an entry is selected for dispatch, llm-kit reads the active Codex CLI's model catalogue once and resolves the family to its newest listed member (`gpt-<major>[.<minor>]-<family>`, versions compared as integers; hidden ids and ids with an `upgrade` are skipped; a tie is refused). A family never resolves to another family. The effort is checked after the model is chosen, against that model's catalogue menu; neither is lowered.

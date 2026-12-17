@@ -102,6 +102,9 @@ def read_codex_catalog(
     ``harness-unavailable`` when no codex executable is found,
     ``catalog-unreadable`` for a failed command or unparseable output, and the
     acceptance reasons of :func:`~llm_kit.registry.model_family.accept_snapshot`.
+    When the only refusal is that the cache identity changed during the read
+    (``identity_changed``: another Codex session rewrote the cache), the whole
+    read runs once more and its own result stands; no other refusal is retried.
     """
     prefix = argv_prefix
     if prefix is None:
@@ -121,43 +124,53 @@ def read_codex_catalog(
     home = codex_home(env)
     cache_path = home / CACHE_FILENAME
     child_env = dict(env) if env is not None else None
-    before = _identity(_read_cache(cache_path))
 
-    def run(*args: str) -> str:
+    def attempt() -> CatalogSnapshot:
+        before = _identity(_read_cache(cache_path))
+
+        def run(*args: str) -> str:
+            try:
+                stdout, stderr, returncode = runner(
+                    [*prefix, *args], "", cwd, log_prefix=log_prefix, timeout_s=timeout_s,
+                    label=f"codex {' '.join(args)}", hard_stop_markers=(), env=child_env,
+                )
+            except (AgentTimeoutError, OSError) as exc:  # a hung or unlaunchable CLI
+                raise ModelResolutionError(
+                    REASON_CATALOG_UNREADABLE, f"`codex {' '.join(args)}` did not complete: {exc}"
+                ) from exc
+            if returncode != 0:
+                raise ModelResolutionError(
+                    REASON_CATALOG_UNREADABLE,
+                    f"`codex {' '.join(args)}` failed (exit {returncode}): {stderr.strip() or stdout.strip()}",
+                )
+            return stdout
+
+        version = parse_cli_version(run("--version"))
+        output = run("debug", "models")
         try:
-            stdout, stderr, returncode = runner(
-                [*prefix, *args], "", cwd, log_prefix=log_prefix, timeout_s=timeout_s,
-                label=f"codex {' '.join(args)}", hard_stop_markers=(), env=child_env,
-            )
-        except (AgentTimeoutError, OSError) as exc:  # a hung or unlaunchable CLI
+            printed = json.loads(output)
+        except ValueError as exc:
             raise ModelResolutionError(
-                REASON_CATALOG_UNREADABLE, f"`codex {' '.join(args)}` did not complete: {exc}"
+                REASON_CATALOG_UNREADABLE, f"`codex debug models` printed no JSON catalogue: {exc}"
             ) from exc
-        if returncode != 0:
-            raise ModelResolutionError(
-                REASON_CATALOG_UNREADABLE,
-                f"`codex {' '.join(args)}` failed (exit {returncode}): {stderr.strip() or stdout.strip()}",
-            )
-        return stdout
+        cache = _read_cache(cache_path)
+        return accept_snapshot(
+            printed,
+            cache,
+            cli_version=version,
+            now=now if now is not None else datetime.now(timezone.utc),
+            codex_home=home,
+            identity_before=before,
+            max_age=max_age,
+        )
 
-    version = parse_cli_version(run("--version"))
-    output = run("debug", "models")
     try:
-        printed = json.loads(output)
-    except ValueError as exc:
-        raise ModelResolutionError(
-            REASON_CATALOG_UNREADABLE, f"`codex debug models` printed no JSON catalogue: {exc}"
-        ) from exc
-    cache = _read_cache(cache_path)
-    snapshot = accept_snapshot(
-        printed,
-        cache,
-        cli_version=version,
-        now=now if now is not None else datetime.now(timezone.utc),
-        codex_home=home,
-        identity_before=before,
-        max_age=max_age,
-    )
+        snapshot = attempt()
+    except ModelResolutionError as exc:
+        if not exc.identity_changed:
+            raise
+        # Another Codex session rewrote the cache mid-read: read once more.
+        snapshot = attempt()
     return replace(snapshot, cwd=Path(cwd))
 
 

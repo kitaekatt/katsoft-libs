@@ -69,16 +69,20 @@ def test_a_failed_or_unparseable_command_is_unreadable(tmp_path):
     assert caught.value.reason == "catalog-unreadable"
 
 
-def test_an_identity_race_during_the_read_is_refused(tmp_path):
+def test_an_identity_race_on_the_read_and_its_retry_is_refused(tmp_path):
     home = tmp_path / "home"
     fx.write_cache(home, fx.cache())
+    calls = []
 
-    def other_account_rewrites(_index):
-        fx.write_cache(home, fx.cache(fx.remote_models()[:2], identity="id-b"))
+    def other_account_rewrites(index):
+        calls.append(index)
+        fx.write_cache(home, fx.cache(fx.remote_models()[:2], identity=f"id-{len(calls)}"))
 
+    fake = fx.FakeCodex(on_models=other_account_rewrites)
     with pytest.raises(ModelResolutionError, match="another Codex account") as caught:
-        _read(tmp_path, fx.FakeCodex(on_models=other_account_rewrites))
-    assert caught.value.reason == "catalog-unverified"
+        _read(tmp_path, fake)
+    assert caught.value.reason == "catalog-unverified" and caught.value.identity_changed
+    assert fake.model_reads == 2  # the read, and one retry
 
 
 def test_a_stale_cache_is_refused(tmp_path):
@@ -118,16 +122,41 @@ def test_the_schema_admits_what_the_reader_accepts_and_refuses_a_record_without_
         parse_catalog(bad)
 
 
-def test_an_identity_only_race_during_the_read_is_refused(tmp_path):
+def test_an_identity_only_race_on_the_read_and_its_retry_is_refused(tmp_path):
+    home = tmp_path / "home"
+    fx.write_cache(home, fx.cache())
+    calls = []
+
+    def other_account_same_records(_index):
+        calls.append(_index)
+        fx.write_cache(home, fx.cache(identity=f"id-{len(calls)}"))
+
+    fake = fx.FakeCodex(on_models=other_account_same_records)
+    with pytest.raises(ModelResolutionError, match="another Codex account") as caught:
+        _read(tmp_path, fake)
+    assert caught.value.reason == "catalog-unverified" and fake.model_reads == 2
+
+
+def test_an_identity_race_on_the_first_read_only_is_retried_once_and_accepted(tmp_path):
     home = tmp_path / "home"
     fx.write_cache(home, fx.cache())
 
-    def other_account_same_records(_index):
-        fx.write_cache(home, fx.cache(identity="id-b"))
+    def other_account_rewrites_once(index):
+        if index == 0:
+            fx.write_cache(home, fx.cache(identity="id-b"))
 
-    with pytest.raises(ModelResolutionError, match="another Codex account") as caught:
-        _read(tmp_path, fx.FakeCodex(on_models=other_account_same_records))
-    assert caught.value.reason == "catalog-unverified"
+    fake = fx.FakeCodex(on_models=other_account_rewrites_once)
+    snap = _read(tmp_path, fake)
+    assert snap.identity == "id-b" and fake.model_reads == 2
+    assert [c["argv"][-1] for c in fake.calls] == ["--version", "models", "--version", "models"]
+
+
+def test_no_other_refusal_is_retried(tmp_path):
+    fake = fx.FakeCodex()  # no cache: the bundled catalogue
+    with pytest.raises(ModelResolutionError) as caught:
+        _read(tmp_path, fake)
+    assert caught.value.reason == "catalog-unverified" and not caught.value.identity_changed
+    assert fake.model_reads == 1
 
 
 def test_the_snapshot_records_the_directory_it_was_read_in(tmp_path):
