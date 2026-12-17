@@ -307,13 +307,11 @@ RENAMES: tuple[Rename, ...] = (
         "menu is validated on CodexAdapter, which this backend BYPASSES by "
         "calling the shared argv builder directly, so no menu is advertised",
         _KIT + "adapters/capabilities.py",
-        "validated before dispatch against the exact model's measured menu "
-        "(llm_kit.registry.model_profiles; gpt-6-luna stops at max, "
-        "gpt-6.1-sol also takes ultra, no Codex model takes none); a model "
-        "without a measured profile is held to the harness-wide "
-        "[low, medium, high, xhigh, max] menu. Omit it to send nothing. "
-        "No menu is advertised here because the menu is a property of the "
-        "model: the model catalogue reports it",
+        "validated before dispatch against the menu the Codex catalogue "
+        "lists for the resolved model (llm_kit.registry.model_family; the "
+        "same snapshot the model was resolved from). Omit it to send "
+        "nothing. No menu is advertised here because the menu is a property "
+        "of the model: the model catalogue reports it",
     ),
     Rename(
         "removed-routing-env refusal states that no default model is shipped",

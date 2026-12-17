@@ -16,6 +16,7 @@ from typing import Any, Callable, Optional
 from llm_kit.cli._compose import create_backend
 from llm_kit.dispatch.declaration import DeclarationSupportError, NoUsableRoutingTarget, describe
 from llm_kit.registry.model_endpoints import EndpointRegistryError
+from llm_kit.registry.model_family import ModelResolutionError
 from llm_kit.registry.models import EndpointResolveError, ModelResolveError
 
 
@@ -124,14 +125,23 @@ def _backend_factory(name: str, **kwargs: Any) -> Any:
     return create_backend(name, **kwargs)
 
 
-def _first_usable(ids: list[str], project_root: Optional[str], requirements: Any = None) -> str:
-    """The default entry of ``describe`` for a process caller; raises the floor."""
+def _first_usable_state(ids: list[str], project_root: Optional[str], requirements: Any = None) -> Any:
+    """The default entry state of ``describe`` for a process caller; raises the floor.
+
+    The state carries the backend selection the ranking built (``selection``),
+    so a caller dispatches on it instead of resolving the entry again.
+    """
     ranking = describe(
         ids, project_root=project_root, caller="process", backend_factory=_backend_factory,
         requirements=requirements,
     )
     assert ranking.default is not None  # describe() raises the floor otherwise
-    return ranking.default.id
+    return ranking.default
+
+
+def _first_usable(ids: list[str], project_root: Optional[str], requirements: Any = None) -> str:
+    """The id of :func:`_first_usable_state`."""
+    return _first_usable_state(ids, project_root, requirements).id
 
 
 def guarded(call: Callable[[], int]) -> int:
@@ -147,6 +157,15 @@ def guarded(call: Callable[[], int]) -> int:
         # The floor is the one selection error: loud, itemised, and a
         # failure rather than a usage error -- a reset window can clear it.
         _json({"error": floor.to_json()}, stream=sys.stderr)
+        return EXIT_FAILURE
+    except ModelResolutionError as exc:
+        # A known entry whose model cannot be resolved here (no fresh Codex
+        # catalogue, a model it does not list, an effort its menu lacks): a
+        # failure the machine's state can clear, like the floor.
+        _json(
+            {"error": {"kind": "model-resolution", "reason": exc.reason, "message": str(exc)}},
+            stream=sys.stderr,
+        )
         return EXIT_FAILURE
     except (
         EndpointResolveError, ModelResolveError, EndpointRegistryError, OSError, ValueError,

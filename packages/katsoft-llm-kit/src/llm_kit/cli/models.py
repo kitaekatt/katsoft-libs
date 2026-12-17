@@ -46,7 +46,7 @@ from llm_kit.cli._common import (
     _add_requirements_arg,
     _backend_factory,
     _declared_models,
-    _first_usable,
+    _first_usable_state,
     _json,
     _load_requirements,
     _split_ids,
@@ -442,6 +442,9 @@ def _adapter_for(entry: Any) -> Optional[str]:
 
 def _entry_json(entry: Any) -> dict[str, Any]:
     result = {"kind": entry.kind, "model": entry.model, "name": entry.name}
+    if getattr(entry, "model_family", None) is not None:
+        # model is null: the newest listed member of the family is resolved at dispatch.
+        result["model_family"] = entry.model_family
     if entry.kind == "harness":
         result.update({"harness": entry.harness, "effort": entry.effort})
         endpoint = getattr(entry, "endpoint", None)
@@ -532,17 +535,23 @@ def _cmd_resolve(
     """
     if requirements is not None and not declared:
         raise ValueError("--requirements needs --models: it filters a declaration")
-    if not declared:
-        endpoint = None
-    elif requirements is None:
-        endpoint = _first_usable(declared, project_root)
-    else:
-        endpoint = _first_usable(declared, project_root, requirements)
-    selection = create_backend(endpoint, model=model, cheap=cheap, project_root=project_root)
+    state = _first_usable_state(declared, project_root, requirements) if declared else None
+    selection = getattr(state, "selection", None)
+    if selection is None or model or cheap:
+        # No ranked selection to reuse, or a per-entry override that selects another model.
+        selection = create_backend(
+            state.id if state is not None else None, model=model, cheap=cheap, project_root=project_root
+        )
     delivered, delivery = _effort_report(selection, project_root)
-    _json({"endpoint": selection.endpoint, "kind": selection.kind, "backend": selection.backend.name,
-           "model": selection.model, "effort": delivered,
-           "declared_effort": selection.effort, "effort_delivery": delivery})
+    result = {"endpoint": selection.endpoint, "kind": selection.kind, "backend": selection.backend.name,
+              "model": selection.model, "effort": delivered,
+              "declared_effort": selection.effort, "effort_delivery": delivery}
+    resolved = getattr(selection, "resolved", None)
+    if resolved is not None and resolved.snapshot is not None:
+        # The model's catalogue menu and where the catalogue came from.
+        result.update(model_family=resolved.model_family, efforts=list(resolved.efforts or ()),
+                      catalog=resolved.snapshot.provenance())
+    _json(result)
     return EXIT_OK
 
 

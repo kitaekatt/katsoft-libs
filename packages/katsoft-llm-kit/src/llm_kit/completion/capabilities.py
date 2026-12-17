@@ -19,11 +19,11 @@ Two consequences worth stating, because both were mis-designed once:
   advertised for that case.
 - A value menu is advertised only where the code that builds the request
   validates it. ``CodexAdapter`` and ``CodexCliBackend`` both validate effort
-  against the exact model's measured menu
-  (``llm_kit.registry.model_profiles.check_effort``), but a model without a
-  measured profile falls back to the harness-wide menu, so no per-adapter effort
-  ``values`` list is advertised: the menu is a property of the model, and the
-  model catalogue (``llm-kit models catalog``) reports it.
+  against the menu the Codex catalogue lists for the resolved model
+  (``llm_kit.registry.model_family``), and the Claude CLI backend against the
+  exact model's measured menu (``llm_kit.registry.model_profiles.check_effort``),
+  so no per-adapter effort ``values`` list is advertised: the menu is a
+  property of the model.
 """
 from __future__ import annotations
 

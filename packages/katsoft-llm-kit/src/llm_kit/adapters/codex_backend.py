@@ -47,9 +47,9 @@ from pathlib import Path
 from typing import Any, Callable, ClassVar, Dict, Mapping, Optional
 
 from llm_kit.registry import conserve
-from llm_kit.registry.effort import CODEX_EFFORT_ORDER, CODEX_HARNESS
-from llm_kit.registry.model_profiles import check_effort
-from . import codex_command, usage_sources
+from llm_kit.registry.effort import HarnessAdapterError
+from llm_kit.registry.model_family import CatalogSnapshot, ModelResolutionError
+from . import codex_catalog, codex_command, usage_sources
 from llm_kit.completion import halt
 from .claude_runner import run_cli_streaming
 from .capabilities import (
@@ -391,6 +391,10 @@ class CodexCliBackend:
     # directory.
     sessions_dir: Optional[Path] = None
     text_only: bool = False
+    #: The catalogue snapshot this backend validates against (a selection binds
+    #: the one it resolved its model from). None: each call reads one, in the
+    #: call's working directory, before anything is dispatched.
+    catalog: Optional[CatalogSnapshot] = None
     name: str = field(default="codex-cli", init=False)
     capabilities: ClassVar[Capabilities] = CODEX_CAPABILITIES
 
@@ -434,17 +438,6 @@ class CodexCliBackend:
                     f"{self.name} text-only mode patches the model's catalog "
                     "entry, so it needs a model id; nothing was dispatched"
                 )
-        # The effort is held to the exact model's measured menu here, before any
-        # temp file, argv or runner call -- the same validator CodexAdapter
-        # uses, so neither Codex path can bypass it. With no model id the
-        # harness-wide menu stands.
-        check_effort(
-            opts.effort,
-            route=CODEX_HARNESS,
-            model=model or None,
-            fallback=CODEX_EFFORT_ORDER,
-            subject=self.name,
-        )
         timeout_s = (
             opts.timeout_s if opts.timeout_s is not None else self.default_timeout_s
         )
@@ -456,6 +449,10 @@ class CodexCliBackend:
         # papered over here.
         if opts.cwd is None:
             root = root.resolve()
+        # The model and effort are held to the Codex catalogue here, before any
+        # temp file, argv or runner call: the bound snapshot, else one read now.
+        snapshot = self._snapshot(root, log_prefix=opts.log_prefix)
+        self._check_model_and_effort(snapshot, model, opts.effort)
 
         handle, raw_output_path = tempfile.mkstemp(
             prefix="codex_out_", suffix=".txt"
@@ -467,9 +464,7 @@ class CodexCliBackend:
 
         try:
             if self.text_only:
-                catalog_path = self._write_text_only_catalog(
-                    model, root, log_prefix=opts.log_prefix, timeout_s=timeout_s
-                )
+                catalog_path = self._write_text_only_catalog(model, snapshot)
             extras = dict(opts.extras or {})
             codex_config = extras.pop("__llm_kit_codex_config", None)
             image_paths = extras.pop("__llm_kit_image_paths", ())
@@ -633,62 +628,50 @@ class CodexCliBackend:
             applied.append("text-only-mode")
         return check_applied_controls(self.capabilities, applied)
 
-    def _write_text_only_catalog(
-        self, model: str, root: Path, *, log_prefix: str, timeout_s: float
-    ) -> Path:
-        """Write ``model``'s live catalog entry, patched for text-only mode.
-
-        The catalog, not the config, decides whether a model gets code mode,
-        multi-agent tools, apply_patch, tool_search and the node REPL, so the
-        entry codex would use is read with ``codex debug models`` and rewritten
-        with ``_CODEX_TEXT_ONLY_CATALOG_SET`` / ``_CODEX_TEXT_ONLY_CATALOG_DROP``.
-        A failed read, unparseable output, or a model the catalog does not
-        list raises: without the patch the mode would not deliver what it
-        advertises. The caller deletes the file in its ``finally``.
-        """
-        prefix = self.argv_prefix
-        if prefix is None:
-            prefix = codex_command.resolve_codex_cli()
-            if prefix is None:
-                raise RuntimeError(
-                    f"`{codex_command.configured_codex_executable()}` is not on PATH, so text-only mode "
-                    "cannot read the model catalog"
-                )
-        stdout, stderr, returncode = self.runner(
-            [*[str(part) for part in prefix], "debug", "models"],
-            "",
-            root,
-            log_prefix=log_prefix,
-            timeout_s=timeout_s,
-            label="codex debug models",
-            hard_stop_markers=(),
+    def _snapshot(self, root: Path, *, log_prefix: str) -> CatalogSnapshot:
+        """The bound catalogue snapshot, else one read in ``root`` with this backend's CLI and runner."""
+        if self.catalog is not None:
+            return self.catalog
+        return codex_catalog.read_codex_catalog(
+            root, argv_prefix=self.argv_prefix, runner=self.runner, log_prefix=log_prefix
         )
-        if returncode != 0:
-            raise CodexRunError(
-                f"codex debug models failed (exit {returncode}); text-only mode "
-                "needs the model catalog",
-                stdout=stdout,
-                stderr=stderr,
-                returncode=returncode,
+
+    def _check_model_and_effort(
+        self, snapshot: CatalogSnapshot, model: str, effort: Optional[str]
+    ) -> None:
+        """Refuse a model the catalogue does not list and an effort its menu lacks.
+
+        Raises :class:`~llm_kit.registry.effort.HarnessAdapterError` (the error
+        every harness effort refusal raises) carrying the catalogue's reason.
+        """
+        if not model:
+            raise HarnessAdapterError(
+                f"{self.name} needs a concrete model id to dispatch; nothing was dispatched"
             )
         try:
-            catalog = json.loads(stdout)
-        except ValueError as exc:
-            raise CodexRunError(
-                "codex debug models printed no JSON catalog", stdout=stdout, stderr=stderr,
-                returncode=returncode,
-            ) from exc
-        models = catalog.get("models") if isinstance(catalog, Mapping) else None
-        entry = next(
-            (m for m in models or () if isinstance(m, Mapping) and m.get("slug") == model),
-            None,
-        )
-        if entry is None:
-            raise CodexRunError(
-                f"codex model catalog has no entry for {model!r}, so text-only "
-                "mode cannot remove its catalog tools; nothing was dispatched",
-                stdout=stdout, stderr=stderr, returncode=returncode,
+            menu = snapshot.menu(model)
+        except ModelResolutionError as exc:
+            raise HarnessAdapterError(f"{self.name}: {exc}; nothing was dispatched") from exc
+        if effort is not None and effort not in menu:
+            raise HarnessAdapterError(
+                f"{self.name} does not accept effort {effort!r} for model {model!r} (Codex "
+                f"catalogue, codex-cli {snapshot.client_version}); accepted efforts: "
+                f"{'|'.join(menu) or '<none>'}"
             )
+
+    def _write_text_only_catalog(self, model: str, snapshot: CatalogSnapshot) -> Path:
+        """Write ``model``'s catalogue entry, patched for text-only mode.
+
+        The catalogue, not the config, decides whether a model gets code mode,
+        multi-agent tools, apply_patch, tool_search and the node REPL, so the
+        entry codex would use is taken from the verified snapshot the call was
+        checked against and rewritten with ``_CODEX_TEXT_ONLY_CATALOG_SET`` /
+        ``_CODEX_TEXT_ONLY_CATALOG_DROP``. The caller deletes the file in its
+        ``finally``.
+        """
+        entry = snapshot.get(model)
+        assert entry is not None  # _check_model_and_effort accepted the model
+        entry = entry.raw
         patched = {
             key: value for key, value in entry.items()
             if key not in _CODEX_TEXT_ONLY_CATALOG_DROP

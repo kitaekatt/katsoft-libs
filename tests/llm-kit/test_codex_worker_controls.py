@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+import codex_catalog_fixture as fx
 from llm_kit.adapters.codex_backend import CodexCliBackend
 from llm_kit.adapters.codex_command import build_codex_exec_argv
 from llm_kit.completion.types import BackendOptions
@@ -25,7 +26,7 @@ def test_worker_controls_reach_the_actual_completion_argv(tmp_path: Path) -> Non
         calls.append(argv)
         Path(argv[argv.index("-o") + 1]).write_text("receipt", encoding="utf-8")
         return "", "", 0
-    backend = CodexCliBackend(argv_prefix=("codex",), runner=runner)
+    backend = CodexCliBackend(argv_prefix=("codex",), runner=runner, catalog=fx.snapshot())
     result = backend.complete("System", "Work", model="gpt-6-luna", options=BackendOptions(
         cwd=tmp_path.resolve(), extras={"sandbox": "workspace-write", "network": False, "native_subagents": "deny"},
     ))
@@ -39,7 +40,9 @@ def test_worker_controls_reach_the_actual_completion_argv(tmp_path: Path) -> Non
 @pytest.mark.parametrize("value", [True, False, "allow", "", 1, {}, ["deny"]])
 def test_unsupported_subagent_controls_refuse_before_dispatch(tmp_path: Path, value: object) -> None:
     calls: list[object] = []
-    backend = CodexCliBackend(argv_prefix=("codex",), runner=lambda *args, **kwargs: calls.append(args))
+    backend = CodexCliBackend(
+        argv_prefix=("codex",), runner=lambda *args, **kwargs: calls.append(args), catalog=fx.snapshot()
+    )
     with pytest.raises(ValueError, match="native_subagents"):
         backend.complete("System", "Work", model="gpt-6-luna", options=BackendOptions(
             cwd=tmp_path.resolve(), extras={"native_subagents": value},

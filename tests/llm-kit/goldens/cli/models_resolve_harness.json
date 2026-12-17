@@ -10,6 +10,13 @@
   "stdout": {
     "json": {
       "backend": "codex-cli",
+      "catalog": {
+        "client_version": "0.178.0",
+        "codex_home": "codex-home",
+        "fetched_at": "<t>",
+        "identity": "id-a",
+        "source": "codex debug models"
+      },
       "declared_effort": "high",
       "effort": "high",
       "effort_delivery": {
@@ -18,9 +25,18 @@
         "source": "adapter",
         "style": null
       },
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
       "endpoint": "cdx",
       "kind": "harness",
-      "model": "gpt-x"
+      "model": "gpt-x",
+      "model_family": null
     }
   }
 }

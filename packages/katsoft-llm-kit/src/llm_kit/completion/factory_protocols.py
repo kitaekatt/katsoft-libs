@@ -56,6 +56,10 @@ class BackendSpec:
     executable: Optional[str] = None
     argv_prefix: Optional[tuple] = None
     runner: Optional[Callable[..., "tuple[str, str, int]"]] = None
+    #: The Codex catalogue snapshot (``llm_kit.registry.model_family.CatalogSnapshot``)
+    #: a codex backend validates its model and effort against; omitted when None,
+    #: and then the backend reads one per call. Only the codex backend takes it.
+    catalog: Optional[Any] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.backend, str) or not self.backend.strip():

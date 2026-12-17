@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from llm_kit.adapters.backends import ClaudeCliBackend, OpenAICompatBackend
 from llm_kit.adapters.capabilities import CLAUDE_AGENT_CAPABILITIES, OPENAI_COMPAT_CAPABILITIES
@@ -20,9 +20,12 @@ from llm_kit.completion.capabilities import Capabilities
 from llm_kit.completion.session_types import AgentSessionBackend
 from llm_kit.completion.types import LLMBackend
 from llm_kit.registry.model_endpoints import HARNESS_KIND, EndpointEntry
+from llm_kit.registry.model_family import ResolvedModel
 from llm_kit.registry.models import (
     EndpointResolveError,
     ModelResolveError,
+    _config_entry_kind,
+    _config_model_entry,
     default_endpoint_name,
     discover_model_entries,
     load_model_config,
@@ -40,6 +43,11 @@ class BackendSelection:
     ``capabilities``, which is the adapter record specialized to this endpoint
     (the family record for a harness, or for a transport that delivers no
     effort). None only for a selection built without the factory.
+
+    ``resolved`` is the harness entry's resolution (concrete model, effort menu
+    and, for codex, the catalogue snapshot the backend is bound to); None for a
+    transport. Validation and dispatch read the menu from it, so a selection
+    uses one catalogue from start to finish.
     """
 
     endpoint: str
@@ -48,35 +56,66 @@ class BackendSelection:
     model: str
     effort: Optional[str] = None
     capabilities: Optional[Capabilities] = None
+    resolved: Optional[ResolvedModel] = None
 
 
 def _harness_entry(
     name: str, *, config: dict, project_root: Optional[str]
 ) -> Optional[EndpointEntry]:
+    """The entry ``name`` names: a config-declared harness entry parsed exactly as
+    discovery parses it (so the two paths cannot disagree), None for a config
+    entry that is not a harness, else the discovered entry."""
     raw = (config.get("endpoints") or {}).get(name)
     if isinstance(raw, dict):
-        if "harness" not in raw:
+        if _config_entry_kind(name, raw) != HARNESS_KIND:
             return None
-        harness = raw.get("harness")
-        model = raw.get("model")
-        if not isinstance(harness, str) or not harness.strip():
-            raise EndpointResolveError(
-                f"endpoint '{name}' is a harness entry and has no 'harness'"
-            )
-        if not isinstance(model, str) or not model.strip():
-            raise EndpointResolveError(
-                f"endpoint '{name}' is a harness entry and has no 'model'"
-            )
-        effort = raw.get("effort")
-        if effort is not None and (not isinstance(effort, str) or not effort.strip()):
-            raise EndpointResolveError(
-                f"endpoint '{name}' has an invalid 'effort' ({effort!r})"
-            )
-        return EndpointEntry(
-            id=name, base_url=None, model=model.strip(), kind=HARNESS_KIND,
-            harness=harness.strip(), effort=effort.strip() if effort else None,
-        )
+        return _config_model_entry(name, raw)
     return discover_model_entries(config=config, project_root=project_root).get(name)
+
+
+def harness_selection(
+    name: str,
+    entry: EndpointEntry,
+    *,
+    model: Optional[str],
+    project_root: Optional[str],
+    build: "Callable[[str, Optional[ResolvedModel]], LLMBackend]",
+) -> BackendSelection:
+    """The selection for harness ``entry``: its model resolved once, its backend bound to it.
+
+    ``model`` is an explicit exact id that replaces the entry's own selector.
+    ``build(harness, resolved)`` constructs the backend (a codex backend is bound
+    to ``resolved.snapshot``). Shared by :func:`create_backend` and
+    :class:`~llm_kit.dispatch.endpoint_resolver.EndpointResolver`. Raises
+    ``EndpointResolveError`` for an unsupported harness and
+    ``ModelResolutionError`` when the model cannot be resolved here.
+    """
+    from llm_kit.dispatch.model_resolution import resolve_model as resolve_harness_model  # noqa: PLC0415
+
+    harness = (entry.harness or "").lower()
+    if harness not in ("claude", "codex", "opencode"):
+        raise EndpointResolveError(
+            f"endpoint '{name}' uses unsupported harness '{entry.harness}'"
+        )
+    resolved = resolve_harness_model(entry, model=model, project_root=project_root)
+    backend = build(harness, resolved)
+    return BackendSelection(
+        endpoint=name,
+        kind=HARNESS_KIND,
+        backend=backend,
+        model=resolved.model,
+        effort=entry.effort,
+        capabilities=getattr(backend, "capabilities", None),
+        resolved=resolved,
+    )
+
+
+def _default_harness_backend(harness: str, resolved: Optional[ResolvedModel]) -> LLMBackend:
+    if harness == "claude":
+        return ClaudeCliBackend()
+    if harness == "codex":
+        return CodexCliBackend(catalog=resolved.snapshot if resolved is not None else None)
+    return OpencodeCliBackend()
 
 
 def create_backend(
@@ -118,25 +157,8 @@ def create_backend(
     name = endpoint or default_endpoint_name(config)
     entry = _harness_entry(name, config=config, project_root=root)
     if entry is not None and entry.kind == HARNESS_KIND:
-        selected_model = model or entry.model
-        harness = (entry.harness or "").lower()
-        if harness == "claude":
-            backend: LLMBackend = ClaudeCliBackend()
-        elif harness == "codex":
-            backend = CodexCliBackend()
-        elif harness == "opencode":
-            backend = OpencodeCliBackend()
-        else:
-            raise EndpointResolveError(
-                f"endpoint '{name}' uses unsupported harness '{entry.harness}'"
-            )
-        return BackendSelection(
-            endpoint=name,
-            kind=HARNESS_KIND,
-            backend=backend,
-            model=selected_model,
-            effort=entry.effort,
-            capabilities=getattr(backend, "capabilities", None),
+        return harness_selection(
+            name, entry, model=model, project_root=root, build=_default_harness_backend
         )
 
     resolved = resolve_endpoint(name, config=config, project_root=root)
@@ -236,4 +258,5 @@ __all__ = [
     "create_agent_session",
     "create_backend",
     "create_transport_backend",
+    "harness_selection",
 ]

@@ -115,12 +115,11 @@ def test_the_library_ships_no_roster_or_order():
 def test_each_row_reports_its_exact_model_menu_modes_and_adapter(project, capsys, monkeypatch):
     _out, got = _catalog(capsys, monkeypatch, project)
     rows = {m["id"]: m for m in got["models"]}
-    assert rows["luna"]["efforts"] == ["low", "medium", "high", "xhigh", "max"]  # no ultra: luna stops at max
-    assert rows["luna"]["effort_source"] == "library-model"
-    assert rows["sol"]["efforts"] == ["low", "medium", "high", "xhigh", "max", "ultra"]
-    assert rows["gpt-6-sol"]["efforts"] == rows["sol"]["efforts"]
+    # A Codex row's menu is its catalogue's, read at dispatch: listing reports the declared subset or none.
+    assert (rows["luna"]["efforts"], rows["luna"]["effort_source"]) == ([], "harness-catalog")
+    assert (rows["sol"]["efforts"], rows["gpt-6-sol"]["efforts"]) == ([], [])
     assert rows["astra"]["efforts"] == ["medium", "high", "ultra"]
-    assert rows["astra"]["effort_source"] == "library-model+project-subset"
+    assert rows["astra"]["effort_source"] == "harness-catalog+project-subset"
     assert rows["opus"]["efforts"] == ["low", "medium", "high", "xhigh", "max"]
     assert rows["sonnet"]["efforts"] == ["low", "medium", "high"]
     assert rows["deepseek-flash"]["efforts"] == ["none", "low", "high"]
@@ -156,12 +155,20 @@ def test_a_row_shows_its_wire_model_and_the_none_it_declares(project, capsys, mo
 
 def test_a_row_the_library_has_not_measured_says_so(project, capsys, monkeypatch):
     document = json.loads(json.dumps(_CUSTOMER))
-    document["catalog"].append({"id": "new", "label": "New", "endpoint": "sol", "model": "gpt-7-imaginary"})
+    document["catalog"].append({"id": "new", "label": "New", "endpoint": "opus", "model": "claude-imaginary-9"})
     pm.write_project_models(document, project_root=str(project))
     _out, got = _catalog(capsys, monkeypatch, project)
     row = [m for m in got["models"] if m["id"] == "new"][0]
     assert row["efforts"] == [] and row["effort_source"] == "none"
-    assert any("no measured effort menu for 'gpt-7-imaginary'" in note for note in got["notes"])
+    assert any("no measured effort menu for 'claude-imaginary-9'" in note for note in got["notes"])
+
+
+def test_a_codex_row_names_the_catalogue_that_supplies_its_menu(project, capsys, monkeypatch):
+    _out, got = _catalog(capsys, monkeypatch, project)
+    assert any(
+        note.startswith("luna: the codex catalogue supplies the effort menu of 'gpt-6-luna'")
+        for note in got["notes"]
+    ), got["notes"]
 
 
 def test_an_endpoint_that_cannot_send_an_effort_is_flagged(project, capsys, monkeypatch):
@@ -255,10 +262,11 @@ sys.addaudithook(_Audit.hook)
 
 
 def test_listing_reads_no_user_cache_and_runs_no_process(project, home, capsys, monkeypatch):  # noqa: F811
-    """No ~/.codex, no models_cache.json, no subprocess: the menus are shipped data.
+    """No ~/.codex, no models_cache.json, no subprocess: listing reads no harness catalogue.
 
     A decoy cache that would give luna `ultra` sits under the throwaway HOME with
-    its mode cleared; the answer must not change and the audit must see no open.
+    its mode cleared; luna's menu stays deferred to dispatch and the audit must
+    see no open.
     """
     codex = home / ".codex"
     codex.mkdir()
@@ -281,7 +289,7 @@ def test_listing_reads_no_user_cache_and_runs_no_process(project, home, capsys, 
         codex.chmod(stat.S_IRWXU)
         decoy.chmod(stat.S_IRUSR | stat.S_IWUSR)
     assert out.code == 0, out.err
-    assert [m for m in got["models"] if m["id"] == "luna"][0]["efforts"] == ["low", "medium", "high", "xhigh", "max"]
+    assert [m for m in got["models"] if m["id"] == "luna"][0]["efforts"] == []
     touched = [p for p in _Audit.opened if "models_cache" in p or f"{os.sep}.codex" in p or p.endswith(".codex")]
     assert touched == []
     # Nothing under HOME/.claude is opened at all: the consent file, the endpoint registry and the
@@ -317,7 +325,9 @@ def test_a_missing_file_is_a_usage_error_not_an_empty_catalogue(home, tmp_path, 
 
 def test_an_invalid_stored_file_is_refused_rather_than_shown(project, capsys, monkeypatch):
     path = project / ".llm-kit" / "models.yaml"
-    path.write_text(path.read_text().replace("efforts: [medium, high, ultra]", "efforts: [medium, bogus]"))
+    text = path.read_text()
+    assert "efforts: [none, low, high]" in text
+    path.write_text(text.replace("efforts: [none, low, high]", "efforts: [none, bogus]", 1))
     out, got = _catalog(capsys, monkeypatch, project)
     assert out.code == 2 and got is None
     assert "not in the library menu" in json.loads(out.err)["error"]["message"]
@@ -389,5 +399,5 @@ def test_catalog_golden_with_an_override(project, capsys, tmp_path, monkeypatch)
 def test_shipped_defaults_include_the_astra_seat():
     entry = DEFAULT_MODEL_CONFIG["endpoints"]["astra"]
     assert entry["harness"] == "codex"
-    assert entry["model"] == "gpt-6.3-astra"
+    assert entry["model_family"] == "astra" and "model" not in entry
     assert entry["tier"] == 4

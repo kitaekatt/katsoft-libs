@@ -21,7 +21,7 @@ and ``pipeline_backends`` (backend names).
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from llm_kit.adapters.endpoint_profile import endpoint_capabilities, profile_from_resolved
 from llm_kit.completion.factory_protocols import (
@@ -29,7 +29,7 @@ from llm_kit.completion.factory_protocols import (
     BackendSpec,
     CapabilityProvider,
 )
-from llm_kit.dispatch.factory import BackendSelection, _harness_entry
+from llm_kit.dispatch.factory import BackendSelection, _harness_entry, harness_selection
 from llm_kit.dispatch.pipeline_backends import (
     BACKEND_CLAUDE_CLI,
     BACKEND_CODEX_CLI,
@@ -111,20 +111,18 @@ class EndpointResolver:
         name = endpoint or default_endpoint_name(config)
         entry = _harness_entry(name, config=config, project_root=root)
         if entry is not None and entry.kind == HARNESS_KIND:
-            backend_name = HARNESS_BACKENDS.get((entry.harness or "").lower())
-            if backend_name is None:
+            if HARNESS_BACKENDS.get((entry.harness or "").lower()) is None:
                 raise EndpointResolveError(
                     f"endpoint '{name}' uses unsupported harness '{entry.harness}'"
                 )
-            backend = self._factory.create(BackendSpec(backend=backend_name))
-            return BackendSelection(
-                endpoint=name,
-                kind=HARNESS_KIND,
-                backend=backend,
-                model=model or entry.model,
-                effort=entry.effort,
-                capabilities=getattr(backend, "capabilities", None),
-            )
+
+            def build(harness: str, resolved: Any) -> Any:
+                snapshot = getattr(resolved, "snapshot", None)
+                return self._factory.create(
+                    BackendSpec(backend=HARNESS_BACKENDS[harness], catalog=snapshot)
+                )
+
+            return harness_selection(name, entry, model=model, project_root=root, build=build)
 
         resolved = resolve_endpoint(name, config=config, project_root=root)
         selected_model = resolve_model(

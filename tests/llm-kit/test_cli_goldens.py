@@ -101,7 +101,10 @@ def _check(name: str, observed: dict) -> None:
 
 @pytest.fixture()
 def env(home, tmp_path, monkeypatch, capsys):  # noqa: F811
+    import codex_catalog_fixture as fx
+
     monkeypatch.setenv("MODEL_ENDPOINTS_REGISTRY", str(write(tmp_path / "registry.yaml", _REGISTRY)))
+    fx.stub_catalog(monkeypatch, "gpt-x")  # Codex entries resolve against a fixed catalogue, never the real CLI
     cli = importlib.import_module("llm_kit.cli")
 
     def invoke(name: str, argv: list[str], stdin: Optional[str] = None) -> dict:

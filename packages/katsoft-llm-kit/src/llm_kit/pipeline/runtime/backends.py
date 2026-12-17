@@ -643,6 +643,9 @@ class CodexCliBackend(_LazyDelegate):
     argv_prefix: Optional[tuple] = None
     runner: Optional[Callable[..., "tuple[str, str, int]"]] = None
     factory: Optional[BackendFactory] = field(default=None, repr=False, compare=False)
+    #: The Codex catalogue snapshot the delegate validates against (None: it
+    #: reads one per call).
+    catalog: Optional[Any] = field(default=None, repr=False, compare=False)
     name: str = field(default="codex-cli", init=False)
 
     def _backend(self) -> Any:
@@ -652,6 +655,7 @@ class CodexCliBackend(_LazyDelegate):
                 default_timeout_s=self.default_timeout_s,
                 argv_prefix=self.argv_prefix,
                 runner=self.runner,
+                catalog=self.catalog,
             ),
             self.factory,
         )
@@ -1239,7 +1243,19 @@ def declared_backend_and_model(
     CHOSEN entry rather than a caller-guessed label (C2).
     """
     entry = resolve_declaration(names, project_root=project_root)
+    if _is_codex(entry):
+        return entry.drive, _model_resolution().resolve_model(entry.id, project_root=project_root).model
     return entry.drive, (entry.model or entry.id)
+
+
+def _is_codex(entry: Any) -> bool:
+    return (getattr(entry, "harness", None) or "").lower() == "codex"
+
+
+def _model_resolution() -> Any:
+    from llm_kit.dispatch import model_resolution  # noqa: PLC0415 -- resolved at call time
+
+    return model_resolution
 
 
 @dataclass(frozen=True)
@@ -1256,6 +1272,29 @@ class _DeclaredRoute:
     entry: Any
     reselector: Any
     expanded_names: tuple
+    project_root: Optional[str] = None
+    #: entry id -> its resolution (concrete model, menu, catalogue snapshot). A
+    #: Codex entry is resolved once for the route, so the model a call is sent
+    #: and the catalogue its backend checks it against come from one snapshot.
+    resolved: Dict[str, Any] = field(default_factory=dict, compare=False)
+
+
+def _route_resolution(route: _DeclaredRoute, entry: Any) -> Any:
+    """``entry``'s resolution for ``route``: read once, then reused (None for a non-Codex entry)."""
+    if not _is_codex(entry):
+        return None
+    found = route.resolved.get(entry.id)
+    if found is None:
+        found = route.resolved[entry.id] = _model_resolution().resolve_model(
+            entry.id, project_root=route.project_root
+        )
+    return found
+
+
+def _route_model(route: _DeclaredRoute, entry: Any) -> Optional[str]:
+    """The concrete model ``entry`` runs on this route; a Codex entry's comes from its resolution."""
+    resolved = _route_resolution(route, entry)
+    return resolved.model if resolved is not None else entry.model
 
 
 _declared_entry_cache: Dict[Any, _DeclaredRoute] = {}
@@ -1308,7 +1347,7 @@ def _resolve_declared_route(
         )
         ranking = reselector.ranking()
         _declared_entry_cache[key] = _DeclaredRoute(
-            ranking.default, reselector, tuple(ranking.expanded_names)
+            ranking.default, reselector, tuple(ranking.expanded_names), project_root
         )
     return _declared_entry_cache[key]
 
@@ -1330,13 +1369,18 @@ def reset_declared_entry_cache() -> None:
     _declared_entry_cache.clear()
 
 
-def _backend_for_entry(entry: Any) -> Any:
-    """Instantiate the pipeline wrapper for a resolved declaration entry."""
+def _backend_for_entry(entry: Any, resolved: Any = None) -> Any:
+    """Instantiate the pipeline wrapper for a resolved declaration entry.
+
+    A Codex entry's backend is bound to the catalogue snapshot of ``resolved``
+    (its route resolution), so it validates against the catalogue its model
+    came from.
+    """
     harness = (entry.harness or "").lower()
     if harness == "claude":
         return ClaudeCliBackend()
     if harness == "codex":
-        return CodexCliBackend()
+        return CodexCliBackend(catalog=getattr(resolved, "snapshot", None))
     if harness == "opencode":
         return OpencodeCliBackend()
     if entry.id == "openrouter":
@@ -1411,7 +1455,9 @@ class DeclarationBackend:
         with self._lock:
             built = self._built.get(entry.id)
             if built is None:
-                built = self._built[entry.id] = _backend_for_entry(entry)
+                built = self._built[entry.id] = _backend_for_entry(
+                    entry, _route_resolution(self._state, entry)
+                )
             return built
 
     def _start(self) -> "tuple[Any, Any]":
@@ -1453,7 +1499,7 @@ class DeclarationBackend:
 
         def call(entry: Any) -> LLMResponse:
             backend = self._backend_for(entry)
-            run_model = model if entry.id == routed_id else (entry.model or model)
+            run_model = model if entry.id == routed_id else (_route_model(self._state, entry) or model)
             sent = opts
             if entry.kind == "transport" and sent.max_retries is None:
                 sent = replace(sent, max_retries=0)
@@ -1581,7 +1627,7 @@ def route(
             # client, endpoint pin and budget wrapper a bare per-call
             # OpenAICompatBackend() would drop, and is reused across calls.
             return openrouter
-        backend = _backend_for_entry(entry)
+        backend = _backend_for_entry(entry, _route_resolution(state, entry))
         # PROBE ONLY THE SELECTED ENTRY, and only here. One ping per route()
         # call. A server that dies MID-run surfaces instead as
         # HALT_UNREACHABLE on the failing call.
@@ -1640,12 +1686,13 @@ def routed_model(
     if names is None:
         project_root = project_root or os.getcwd()
         names = _configured_default_names(project_root)
-    entry = _resolve_declared_entry(
+    route_state = _resolve_declared_route(
         output_contract=output_contract, models=names, project_root=project_root
     )
+    entry = route_state.entry
     if entry.id == "openrouter" and requested_model:
         return requested_model
-    return entry.model or requested_model
+    return _route_model(route_state, entry) or requested_model
 
 
 __all__ = [

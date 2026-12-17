@@ -51,8 +51,8 @@ from llm_kit.dispatch.declaration import (
     describe,
     fallthrough_reason,
 )
-from llm_kit.adapters.harness_adapters import CODEX_EFFORT_MENU
 from llm_kit.registry.models import EndpointResolveError, discover_model_entries
+from llm_kit.registry.model_family import ModelResolutionError
 from llm_kit.registry.models import EndpointResolveError as _SeamResolveError
 
 #: Floor dispositions that mean the id itself is wrong here, as opposed to a
@@ -305,12 +305,15 @@ def _check_effort(effort: str, selection: Any) -> None:
             "dropped. Give a transport entry an effort_style, or choose an "
             "endpoint or Agent-tool model that carries effort."
         )
-    if getattr(selection.backend, "name", None) == "codex-cli":
-        if effort not in CODEX_EFFORT_MENU:
-            raise LaneConfigError(
-                f"codex endpoint {selection.endpoint!r} does not accept effort "
-                f"{effort!r}; accepted efforts: {'|'.join(sorted(CODEX_EFFORT_MENU))}"
-            )
+    resolved = getattr(selection, "resolved", None)
+    menu = getattr(resolved, "efforts", None)
+    if menu is not None and effort not in menu:
+        # The menu of the model this selection resolved, from the same Codex
+        # catalogue snapshot the backend dispatches with.
+        raise LaneConfigError(
+            f"endpoint {selection.endpoint!r} resolves to model {resolved.model!r}, which does "
+            f"not accept effort {effort!r}; accepted efforts: {'|'.join(menu) or '<none>'}"
+        )
 
 
 def _timeout_errors() -> tuple[type[BaseException], ...]:
@@ -466,15 +469,27 @@ class _UnfitEndpoint(Exception):
     """A fall-through endpoint that cannot serve this lane; the lane skips it."""
 
 
-def _lane_selection(lane: str, model: str, effort: str, endpoint: str, project_root: Optional[str]) -> Any:
-    """Build and check the backend for ``endpoint``; refusals raise ``LaneConfigError``."""
+def _lane_selection(
+    lane: str, model: str, effort: str, endpoint: Any, project_root: Optional[str]
+) -> Any:
+    """Check the backend for ``endpoint`` (an entry state, or an id); refusals raise ``LaneConfigError``.
+
+    An entry state the lane's ranking already resolved carries its selection, so
+    the entry is not resolved (and the Codex catalogue not read) a second time.
+    A model that cannot be resolved here raises ``LaneRunError``.
+    """
+    selection = getattr(endpoint, "selection", None)
+    name = endpoint if isinstance(endpoint, str) else endpoint.id
     try:
-        selection = create_backend(endpoint, project_root=project_root)
+        if selection is None:
+            selection = create_backend(name, project_root=project_root)
     except EndpointResolveError as exc:
         raise LaneConfigError(
             f"model {model!r} is neither an Agent-tool alias nor a known "
             f"llm-scripting-kit endpoint id: {exc}"
         ) from exc
+    except ModelResolutionError as exc:
+        raise LaneRunError(f"endpoint {name!r} is not available here: {exc}") from exc
     _check_selection(lane, selection)
     _check_transport_sdk(selection)
     _check_effort(effort, selection)
@@ -559,7 +574,7 @@ def run_lane(
     # it is called, and skipped when it cannot serve the lane.
     selection: Any = None
     if current.via is None:
-        selection = _lane_selection(lane, model, effort, current.id, project_root)
+        selection = _lane_selection(lane, model, effort, current, project_root)
 
     system = LANE_PROMPTS[lane].system
     user = build_user_message(
@@ -614,7 +629,7 @@ def run_lane(
             # Reached only by falling through from a busy or unreachable
             # endpoint: one this lane cannot use is skipped, not fatal.
             try:
-                chosen = _lane_selection(lane, model, effort, entry.id, project_root)
+                chosen = _lane_selection(lane, model, effort, entry, project_root)
                 _check_window(chosen, estimate, max_output_tokens, project_root)
             except (LaneConfigError, LaneRunError) as exc:
                 raise _UnfitEndpoint(str(exc)) from exc

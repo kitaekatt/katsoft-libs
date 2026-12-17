@@ -196,11 +196,16 @@ class EndpointEntry:
     ``billing_owner`` is the declared ``billing.owner`` (``self`` or None) of a
     transport entry. ``endpoint`` is the id of the transport entry a harness
     entry runs on (None: not declared); both feed ``llm_kit.registry.cost``.
+
+    ``model_family`` names a Codex model family (``sol``) instead of a model id:
+    such an entry has ``model`` None, and the concrete id is the newest listed
+    member of the family in the Codex catalogue at selection time
+    (:mod:`llm_kit.dispatch.model_resolution`). Every other entry has a ``model``.
     """
 
     id: str
     base_url: Optional[str]
-    model: str
+    model: Optional[str]
     name: Optional[str] = None
     context_window: Optional[int] = None
     reasoning_effort: Optional[str] = None
@@ -221,6 +226,7 @@ class EndpointEntry:
     billing_owner: Optional[str] = None
     endpoint: Optional[str] = None
     frontdoor_group: Optional[str] = None
+    model_family: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -651,6 +657,46 @@ def parse_billing_owner(
     return owner
 
 
+def parse_harness_model(
+    raw: Mapping[str, object],
+    *,
+    source: str,
+    entry_id: str,
+    harness: str,
+    error: type = EndpointRegistryError,
+) -> "tuple[Optional[str], Optional[str]]":
+    """A harness entry's ``(model, model_family)``: exactly one is set.
+
+    ``model`` is an exact model id or CLI alias. ``model_family`` names a Codex
+    model family (``[a-z][a-z0-9]*``) and only a ``codex`` harness entry may
+    declare it. Declaring both, or neither, raises ``error``.
+    """
+    from .model_family import FAMILY_HARNESS, is_family_name  # noqa: PLC0415
+
+    has_model = raw.get("model") is not None
+    has_family = raw.get("model_family") is not None
+    if has_model and has_family:
+        raise error(
+            f"{source}: entry '{entry_id}' declares both 'model' and 'model_family'; "
+            "declare one (an exact id, or the family whose newest model is used)"
+        )
+    if not has_family:
+        return _require_str(raw.get("model"), source=source, entry_id=entry_id, key="model", error=error), None
+    family = raw.get("model_family")
+    if not is_family_name(family):
+        raise error(
+            f"{source}: entry '{entry_id}' has an invalid 'model_family' ({family!r}); "
+            "a family is lower-case letters and digits, such as 'sol'"
+        )
+    if harness != FAMILY_HARNESS:
+        raise error(
+            f"{source}: entry '{entry_id}' declares 'model_family', which only a "
+            f"'{FAMILY_HARNESS}' harness entry may declare (this entry's harness is "
+            f"'{harness}'); name its model with 'model'"
+        )
+    return None, family
+
+
 def parse_harness_endpoint(
     raw: Mapping[str, object],
     *,
@@ -776,12 +822,18 @@ def load_endpoint_registry(
                 conserve_spec, conserve_omitted = _conserve_fields(
                     raw, source=f"model-endpoints registry '{path}'", entry_id=key
                 )
+                harness_name = _require_str(
+                    raw.get("harness"), source=entry_source, entry_id=key, key="harness"
+                )
+                model, model_family = parse_harness_model(
+                    raw, source=f"model-endpoints registry '{path}'", entry_id=key,
+                    harness=harness_name,
+                )
                 entries[key] = EndpointEntry(
                     id=key,
                     base_url=None,
-                    model=_require_str(
-                        raw.get("model"), source=entry_source, entry_id=key, key="model"
-                    ),
+                    model=model,
+                    model_family=model_family,
                     name=_optional_str(
                         raw.get("name"), source=entry_source, entry_id=key, key="name"
                     ),
@@ -1073,6 +1125,7 @@ __all__ = [
     "parse_billing_mode",
     "parse_billing_owner",
     "parse_harness_endpoint",
+    "parse_harness_model",
     "AUTH_CLASSIFIED_HARNESSES",
     "BILLING_OWNERS",
     "parse_effort_style",

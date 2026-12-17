@@ -49,14 +49,8 @@
             "deliverable": true,
             "style": null
           },
-          "effort_source": "library-model",
-          "efforts": [
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max"
-          ],
+          "effort_source": "harness-catalog",
+          "efforts": [],
           "endpoint": "luna",
           "id": "luna",
           "kind": "harness",
@@ -134,15 +128,8 @@
             "deliverable": true,
             "style": null
           },
-          "effort_source": "library-model",
-          "efforts": [
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max",
-            "ultra"
-          ],
+          "effort_source": "harness-catalog",
+          "efforts": [],
           "endpoint": "sol",
           "id": "sol",
           "kind": "harness",
@@ -190,7 +177,7 @@
             "deliverable": true,
             "style": null
           },
-          "effort_source": "library-model+project-subset",
+          "effort_source": "harness-catalog+project-subset",
           "efforts": [
             "medium",
             "high",
@@ -243,15 +230,8 @@
             "deliverable": true,
             "style": null
           },
-          "effort_source": "library-model",
-          "efforts": [
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max",
-            "ultra"
-          ],
+          "effort_source": "harness-catalog",
+          "efforts": [],
           "endpoint": "sol",
           "id": "gpt-6-sol",
           "kind": "harness",
@@ -263,7 +243,12 @@
           ]
         }
       ],
-      "notes": [],
+      "notes": [
+        "luna: the codex catalogue supplies the effort menu of 'gpt-6-luna' when the row is dispatched; this listing reads no harness catalogue",
+        "sol: the codex catalogue supplies the effort menu of 'gpt-6.1-sol' when the row is dispatched; this listing reads no harness catalogue",
+        "astra: the codex catalogue supplies the effort menu of 'gpt-6.3-astra' when the row is dispatched; this listing reads no harness catalogue",
+        "gpt-6-sol: the codex catalogue supplies the effort menu of 'gpt-6-sol' when the row is dispatched; this listing reads no harness catalogue"
+      ],
       "path": ".llm-kit/models.yaml",
       "resolved_selections": {
         "art": {

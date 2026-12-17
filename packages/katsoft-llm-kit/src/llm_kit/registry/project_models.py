@@ -155,8 +155,10 @@ from .effort import (
     style_effort_menu,
 )
 from .model_profiles import (
+    CATALOG_ROUTES,
     MENU_ENDPOINT_STYLE,
     MENU_EXACT_MODEL,
+    MENU_HARNESS_CATALOG,
     MENU_NONE,
     exact_effort_menu,
     route_of_base_url,
@@ -334,10 +336,15 @@ EffortMenuResolver = Callable[[EndpointInfo, str], "tuple[str, ...]"]
 
 def library_effort_menu_with_source(
     endpoint: EndpointInfo, model: str
-) -> "tuple[tuple[str, ...], str]":
+) -> "tuple[Optional[tuple[str, ...]], str]":
     """``(menu, source)``: the ordered effort menu the library accepts, and where it came from.
 
-    EXACT-MODEL FIRST. A model with a measured profile
+    A Codex harness (``route`` codex) has no menu offline: ``(None,
+    "harness-catalog")``. Its menu is the Codex catalogue's, checked at dispatch
+    together with the row's declared subset, so offline validation keeps a
+    declared ``efforts`` subset and checks only its shape.
+
+    EXACT-MODEL FIRST for every other route. A model with a measured profile
     (:mod:`llm_kit.registry.model_profiles`) takes that menu, for a harness
     entry and for an openrouter.ai transport alike (``library-model``). A profile
     with a required wire style has an empty menu on other endpoint styles. A harness
@@ -347,6 +354,8 @@ def library_effort_menu_with_source(
     neither delivers no effort (``none``). An empty menu means a row may declare
     no ``efforts`` and a selection must carry a null effort.
     """
+    if endpoint.route in CATALOG_ROUTES:
+        return None, MENU_HARNESS_CATALOG
     exact = exact_effort_menu(endpoint.route, model, effort_style=endpoint.effort_style)
     if exact is not None:
         return exact, MENU_EXACT_MODEL
@@ -356,11 +365,12 @@ def library_effort_menu_with_source(
     return menu, (MENU_ENDPOINT_STYLE if menu else MENU_NONE)
 
 
-def library_effort_menu(endpoint: EndpointInfo, model: str) -> "tuple[str, ...]":
+def library_effort_menu(endpoint: EndpointInfo, model: str) -> "Optional[tuple[str, ...]]":
     """The ordered effort menu the library accepts for ``endpoint`` and ``model``.
 
     Validation's default ``menu_for`` and the seam a test may replace; see
-    :func:`library_effort_menu_with_source` for the rule.
+    :func:`library_effort_menu_with_source` for the rule. None: the menu is the
+    harness catalogue's, checked at dispatch.
     """
     return library_effort_menu_with_source(endpoint, model)[0]
 
@@ -1267,7 +1277,8 @@ def _validate_catalog(
                 if unbound is not None:
                     unbound.append(row_id)
             else:
-                menu = tuple((menu_of or library_effort_menu)(info, wire))
+                found = (menu_of or library_effort_menu)(info, wire)
+                menu = None if found is None else tuple(found)
         efforts: Optional[list[str]] = None
         if "efforts" in row:
             declarable = None if info is None or menu is None else _declarable_menu(info, wire, menu)

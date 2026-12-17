@@ -1069,9 +1069,9 @@ def _claude_prepare(
         # flag. The answer is judged at the seam by finalize_contract.
         system = system + contract_plan.instruction
     # The effort is held to the exact model's measured menu here, before argv
-    # or the runner -- the validator both Codex paths use. A model with no
-    # measured profile (a CLI alias such as ``opus``) keeps the harness-wide
-    # menu, which is what ``claude --effort`` lists.
+    # or the runner. A model with no measured profile (a CLI alias such as
+    # ``opus``) keeps the harness-wide menu, which is what ``claude --effort``
+    # lists.
     check_effort(
         opts.effort,
         route=CLAUDE_HARNESS,

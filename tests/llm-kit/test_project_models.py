@@ -239,10 +239,11 @@ def _edit(fn):
 REFUSALS = {
     "unknown_selection_model": (_edit(lambda d: d["selections"].update(x={"model": "ghost"})), "is not a catalog id"),
     "invalid_selection_effort": (_edit(lambda d: d["selections"].update(x={"model": "zeta", "effort": "xhigh"})), "is not accepted"),
-    "effort_outside_library_menu": (_edit(lambda d: d["catalog"][0].update(efforts=["low", "bogus"])), "not in the library menu"),
-    "effort_widens_menu": (_edit(lambda d: d["catalog"][0].update(efforts=["none"])), "not in the library menu"),
-    "effort_reordered": (_edit(lambda d: d["catalog"][0].update(efforts=["high", "low"])), "library order"),
-    "effort_duplicated": (_edit(lambda d: d["catalog"][0].update(efforts=["low", "low"])), "library order"),
+    "effort_outside_library_menu": (_edit(lambda d: d["catalog"][1].update(efforts=["low", "bogus"])), "not in the library menu"),
+    "effort_widens_menu": (_edit(lambda d: d["catalog"][1].update(efforts=["none", "high"])), "not in the library menu"),
+    "effort_reordered": (_edit(lambda d: d["catalog"][1].update(efforts=["low", "none"])), "library order"),
+    "effort_duplicated": (_edit(lambda d: d["catalog"][1].update(efforts=["low", "low"])), "library order"),
+    "codex_efforts_duplicated": (_edit(lambda d: d["catalog"][0].update(efforts=["low", "low"])), "repeats"),
     "efforts_on_menuless_endpoint": (_edit(lambda d: d["catalog"][2].update(efforts=["low"])), "no effort menu"),
     "effort_on_menuless_endpoint": (_edit(lambda d: d["selections"].update(x={"model": "mid", "effort": "low"})), "is not accepted"),
     "none_on_a_menu_without_it": (_edit(lambda d: d["selections"].update(x={"model": "zeta", "effort": "none"})), "is not accepted"),
@@ -556,20 +557,21 @@ def test_the_effort_menu_is_replaceable_per_endpoint_and_model(project):
     narrow["selections"] = {"k": {"model": "zeta", "effort": "none"}}
     pm.validate_project_models(narrow, project_root=str(project), menu_for=exact)
     assert ("cdx", "gpt-6.1-sol") in calls
-    # The library default for the same document refuses `none` on a codex harness.
-    with pytest.raises(pm.ProjectModelsError, match="library menu"):
-        pm.validate_project_models(narrow, project_root=str(project))
+    # The library default defers a codex row's menu to its catalogue at dispatch: the declared subset stands.
+    pm.validate_project_models(narrow, project_root=str(project))
 
 
 def test_library_menu_is_the_exact_model_menu(project):
     info = pm.EndpointInfo
+    # A codex model's menu is its catalogue's, read at dispatch: offline there is none.
     codex = info("cdx", "harness", harness="codex", route="codex")
-    assert pm.library_effort_menu(codex, "gpt-6-luna") == ("low", "medium", "high", "xhigh", "max")
-    assert pm.library_effort_menu(codex, "gpt-6.1-sol") == ("low", "medium", "high", "xhigh", "max", "ultra")
+    assert pm.library_effort_menu_with_source(codex, "gpt-6.1-sol") == (None, "harness-catalog")
+    claude = info("cl", "harness", harness="claude", route="claude")
+    assert pm.library_effort_menu(claude, "claude-opus-4-6") == ("low", "medium", "high", "max")
     # A harness model nobody measured has no menu: the library invents none.
-    assert pm.library_effort_menu(codex, "gpt-x") == ()
-    assert pm.library_effort_menu_with_source(codex, "gpt-x") == ((), "none")
-    assert pm.library_effort_menu_with_source(codex, "gpt-6-luna")[1] == "library-model"
+    assert pm.library_effort_menu(claude, "claude-x") == ()
+    assert pm.library_effort_menu_with_source(claude, "claude-x") == ((), "none")
+    assert pm.library_effort_menu_with_source(claude, "claude-opus-4-6")[1] == "library-model"
     # A transport with a resolved style and no profile keeps the style's wire menu.
     local = info("local", "transport", effort_style="ninfer")
     assert pm.library_effort_menu(local, "any") == ("none", "low", "medium", "xhigh")

@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+import codex_catalog_fixture as fx
 from llm_kit.adapters.codex_backend import (
     CodexCliBackend,
     CodexUsage,
@@ -138,7 +139,7 @@ def _backend(stdout: str, stderr: str = "", answer: str = "the answer"):
             Path(argv[argv.index("-o") + 1]).write_text(answer, encoding="utf-8")
         return stdout, stderr, 0
 
-    return CodexCliBackend(argv_prefix=("codex",), runner=runner), calls
+    return CodexCliBackend(argv_prefix=("codex",), runner=runner, catalog=fx.snapshot(fx.extra_models("gpt-5.4-codex"))), calls
 
 
 def _complete(backend, tmp_path):

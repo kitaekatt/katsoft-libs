@@ -44,6 +44,10 @@ The CLI option `llm-kit models describe --claude-usage PATH` reads either a plan
 
 The process reader caches only successfully parsed windows from Claude Code's own config cache. `captured_at` records the refresh time, and `windows` maps a window name or model display name to `percent_used` and `resets_at`. The schema is `claude-process-usage-cache.v1.schema.json` (`CLAUDE_PROCESS_USAGE_CACHE_V1`). llm-kit reuses this cache only for the named 120-second throttle; a failed refresh returns no data.
 
+## Codex model catalogue (`llm-kit.codex-model-catalog/v1`)
+
+A Codex entry that names a `model_family` resolves, when it is selected for dispatch, to the newest listed member of that family in the Codex CLI's model catalogue. The reader is `llm_kit.adapters.codex_catalog.read_codex_catalog`; it runs `codex --version` and `codex debug models` in the dispatch working directory and environment and reads `$CODEX_HOME/models_cache.json` (default `~/.codex`). The Codex CLI writes both; llm-kit never writes either. The schema is `codex-model-catalog.v1.schema.json` (`CODEX_MODEL_CATALOG_V1`). The reader accepts the printed catalogue only when the cache exists, names the running CLI version, was fetched at most 15 minutes ago (configurable) and not in the future, and holds the same normalized records (slug, visibility, efforts, default effort, upgrade) with no duplicate slug; anything else refuses with a `ModelResolutionError` reason rather than resolving against a bundled or stale catalogue.
+
 Some llm-kit files have readers in more than one language. Each of these formats has one format id, one JSON Schema in the package `llm_kit.schema.formats`, and one shared cases file under `tests/formats/`. Every reader, in every language, must pass every case of its format. This page is the contract. When this page, a schema and a case disagree, the case is correct; fix the page or the schema.
 
 | Format id | Schema (in `llm_kit/schema/formats/`) | Python reader | Shared cases |
@@ -67,6 +71,7 @@ Some llm-kit files have readers in more than one language. Each of these formats
 | `llm-kit.graph-labels/v1` | `graph-labels.v1.schema.json` | `llm_kit.graph.render.labels` | `tests/formats/graph-labels/cases.json` (`documents`) |
 | `llm-kit.claude-host-usage/v1` | `claude-host-usage.v1.schema.json` | `llm_kit.adapters.usage_sources`, `llm_kit.cli.models` | `tests/llm-kit/test_claude_host_usage.py` (reader shapes) |
 | `llm-kit.claude-process-usage-cache/v1` | `claude-process-usage-cache.v1.schema.json` | `llm_kit.adapters.usage_sources` | `tests/llm-kit/test_claude_process_usage.py` (cache reader and writer) |
+| `llm-kit.codex-model-catalog/v1` | `codex-model-catalog.v1.schema.json` | `llm_kit.adapters.codex_catalog` (read only; the Codex CLI writes it) | `tests/llm-kit/test_codex_catalog.py` (reader shapes) |
 
 `llm_kit.schema.formats.load_schema(format_id)` returns a schema. `llm_kit.schema.formats.SCHEMA_FILES` maps each format id to its file. The file's `$id` is the format id.
 

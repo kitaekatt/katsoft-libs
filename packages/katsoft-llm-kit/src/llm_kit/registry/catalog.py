@@ -11,7 +11,10 @@ probing a provider or reading any user cache:
 - ``efforts`` is the row's declared subset when it has one, else the full menu
   the library knows for that EXACT model (``model_profiles``), and
   ``effort_source`` says which. A harness model the library has not measured
-  has an empty menu and the row says so in ``notes``.
+  has an empty menu and the row says so in ``notes``. A Codex row's menu is the
+  Codex catalogue's, read at dispatch and never by this listing: it reports
+  ``effort_source`` ``harness-catalog`` (``harness-catalog+project-subset`` with a
+  declared subset), its declared subset or ``[]``, and a note.
 - A row with NO effort dial reports ``"efforts": []`` (an empty list, never a missing
   key): either the library's measured profile for that exact model has an empty menu
   (``effort_source`` ``library-model``) or the project file declares ``efforts: []``
@@ -69,7 +72,7 @@ from .consent import discovery_note
 from .cost import HarnessAuth, classify
 from .effort import DELIVERING_STYLES
 from .model_endpoints import HARNESS_KIND
-from .model_profiles import MENU_NONE
+from .model_profiles import MENU_HARNESS_CATALOG, MENU_NONE
 from .project_models import (
     EndpointInfo,
     LocalOverrides,
@@ -172,6 +175,12 @@ def build_catalog(
         declared = row.get("efforts")
         if declared is not None and not declared:
             effort_source = EFFORT_SOURCE_PROJECT_NONE
+        elif menu_source == MENU_HARNESS_CATALOG:
+            effort_source = MENU_HARNESS_CATALOG if declared is None else f"{MENU_HARNESS_CATALOG}+project-subset"
+            notes.append(
+                f"{row['id']}: the {info.harness} catalogue supplies the effort menu of "
+                f"{wire_model_of(row)!r} when the row is dispatched; this listing reads no harness catalogue"
+            )
         elif menu_source == MENU_NONE:
             effort_source = MENU_NONE
         elif declared is not None and "none" in declared and "none" not in menu:
@@ -180,7 +189,7 @@ def build_catalog(
             effort_source = f"{menu_source}+project-subset"
         else:
             effort_source = menu_source
-        efforts = list(declared) if declared is not None else list(menu)
+        efforts = list(declared) if declared is not None else list(menu or ())
         delivery = _delivery(info)
         if info.harness is not None and menu_source == MENU_NONE:
             notes.append(

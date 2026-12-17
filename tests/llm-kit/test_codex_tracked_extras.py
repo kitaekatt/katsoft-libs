@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+import codex_catalog_fixture as fx
 from llm_kit.adapters.codex_backend import CodexCliBackend
 from llm_kit.completion.types import BackendOptions
 from llm_kit.registry import project_models as pm
@@ -138,7 +139,7 @@ def test_the_calling_code_still_sets_every_widening_extra(tmp_path):
         Path(argv[argv.index("-o") + 1]).write_text("receipt", encoding="utf-8")
         return "", "", 0
 
-    backend = CodexCliBackend(argv_prefix=("codex",), runner=runner)
+    backend = CodexCliBackend(argv_prefix=("codex",), runner=runner, catalog=fx.snapshot())
     backend.complete("System", "Work", model="gpt-6-luna", options=BackendOptions(
         cwd=tmp_path.resolve(),
         extras={"add_dirs": [str(first), str(second)], "scratch_dir": str(scratch), "network": True},
@@ -194,7 +195,7 @@ def test_the_calling_code_still_sets_the_internal_extras(tmp_path):
         Path(argv[argv.index("-o") + 1]).write_text("receipt", encoding="utf-8")
         return "", "", 0
 
-    backend = CodexCliBackend(argv_prefix=("codex",), runner=runner)
+    backend = CodexCliBackend(argv_prefix=("codex",), runner=runner, catalog=fx.snapshot())
     backend.complete("System", "Work", model="gpt-6-luna", options=BackendOptions(
         cwd=tmp_path.resolve(),
         extras={"__llm_kit_image_paths": (str(image),),
@@ -236,7 +237,7 @@ def test_the_calling_code_and_an_output_contract_still_set_the_schema(world, cap
         Path(argv[argv.index("-o") + 1]).write_text("receipt", encoding="utf-8")
         return "", "", 0
 
-    CodexCliBackend(argv_prefix=("codex",), runner=runner).complete(
+    CodexCliBackend(argv_prefix=("codex",), runner=runner, catalog=fx.snapshot()).complete(
         "System", "Work", model="gpt-6-luna",
         options=BackendOptions(cwd=tmp_path.resolve(), extras={"output_schema": str(schema_file)}),
     )

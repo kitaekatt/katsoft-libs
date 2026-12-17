@@ -134,6 +134,9 @@ class World:
 
 @pytest.fixture()
 def world(home, tmp_path, monkeypatch):  # noqa: F811
+    import codex_catalog_fixture as fx
+
+    fx.stub_catalog(monkeypatch)  # a Codex row resolves against the fixture catalogue, never the real CLI
     root = tmp_path / "proj"
     root.mkdir()
     pm.write_project_models(_DOC, project_root=str(root))
@@ -316,8 +319,9 @@ def test_codex_completion_arms_text_only_and_reports_no_served_model(world, caps
     assert resolved["effort"] == {"requested": "high", "sent": "high", "source": "selection"}
     assert doc["usage"]["total_tokens"] == 1234
     assert doc["cost"]["class"] == "subscription" and doc["cost"]["usd"] is None
-    assert world.codex[0][-2:] == ["debug", "models"]  # text-only mode read the catalogue first
-    exec_argv = world.codex[1]
+    # text-only mode writes its catalogue from the selection's snapshot: no second catalogue read
+    assert len(world.codex) == 1 and world.codex[0][1] == "exec"
+    exec_argv = world.codex[0]
     assert "model_reasoning_effort=high" in exec_argv and "read-only" in exec_argv
 
 

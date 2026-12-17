@@ -1,0 +1,205 @@
+"""Shipped Codex defaults run the newest listed member of their family.
+
+User rulings: defaults always use the latest model, never a pinned version, and
+"latest" never moves an entry from one model line to another. A shipped Codex
+entry names a ``model_family`` (``sol``); each selection for dispatch reads ONE
+Codex catalogue snapshot, resolves the family to its newest listed member, and
+binds the backend to that snapshot, so the model and the effort menu it is
+checked against come from the same catalogue. Listing and session ``describe``
+read no catalogue.
+
+Run: ``uv run --extra dev pytest tests/llm-kit/test_latest_resolution.py``.
+"""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+from pathlib import Path
+
+import pytest
+
+import codex_catalog_fixture as fx
+from llm_kit.dispatch import declaration
+from llm_kit.dispatch.endpoint_resolver import EndpointResolver
+from llm_kit.dispatch.factory import create_backend
+from llm_kit.dispatch.model_resolution import resolve_entry
+from llm_kit.dispatch.pipeline_backends import ConfiguredBackendFactory
+from llm_kit.completion.types import BackendOptions
+from llm_kit.pipeline.runtime import backends as pipeline_backends
+from llm_kit.registry import models
+from llm_kit.registry.model_endpoints import HARNESS_KIND, EndpointEntry
+from llm_kit.registry.model_family import ModelResolutionError
+from test_config_layer_connections import world  # noqa: F401 -- fixture
+
+
+class _Runner:
+    """A stub `codex exec` runner: records each argv and writes the `-o` answer."""
+
+    def __init__(self) -> None:
+        self.calls: list = []
+
+    def __call__(self, argv, request, cwd, **kwargs):
+        self.calls.append([str(a) for a in argv])
+        Path(argv[argv.index("-o") + 1]).write_text("answer", encoding="utf-8")
+        return "", "", 0
+
+
+def _model_of(argv: list) -> str:
+    return argv[argv.index("-m") + 1]
+
+
+# --- a family default follows the catalogue ---------------------------------------------
+
+
+def test_a_family_default_runs_the_newest_listed_member(monkeypatch):
+    reads = fx.stub_catalog(monkeypatch)
+    selection = create_backend("sol")
+    assert selection.model == "gpt-6.2-sol"  # not the hidden gpt-5.6-sol, not gpt-6.1-sol
+    assert selection.resolved.model_family == "sol"
+    assert selection.backend.catalog is selection.resolved.snapshot
+    assert len(reads) == 1
+
+
+def test_a_new_release_changes_the_model_and_not_the_shipped_config(monkeypatch):
+    shipped = copy.deepcopy(models.DEFAULT_MODEL_CONFIG)
+    fx.stub_catalog(monkeypatch)
+    assert create_backend("sol").model == "gpt-6.2-sol"
+    fx.stub_catalog(monkeypatch, "gpt-6.4-sol")
+    assert create_backend("sol").model == "gpt-6.4-sol"
+    assert create_backend("luna").model == "gpt-6-luna"  # latest never crosses families
+    assert models.DEFAULT_MODEL_CONFIG == shipped
+
+
+def test_one_selection_reads_one_catalogue_and_dispatches_on_it(monkeypatch, tmp_path):
+    reads = fx.stub_catalog(monkeypatch)
+    selection = create_backend("sol")
+    runner = _Runner()
+    backend = dataclasses.replace(selection.backend, runner=runner, argv_prefix=("codex",))
+    backend.complete("s", "u", model=selection.model, options=BackendOptions(effort="ultra", cwd=tmp_path))
+    assert _model_of(runner.calls[0]) == "gpt-6.2-sol"
+    assert "model_reasoning_effort=ultra" in runner.calls[0]
+    assert len(reads) == 1  # the bound snapshot served the dispatch
+
+
+def test_create_backend_and_the_endpoint_resolver_agree(monkeypatch):
+    fx.stub_catalog(monkeypatch)
+    direct = create_backend("astra")
+    resolved = EndpointResolver(ConfiguredBackendFactory())("astra")
+    assert (resolved.model, resolved.effort, resolved.resolved.efforts) == (
+        direct.model, direct.effort, direct.resolved.efforts
+    )
+    assert resolved.backend.catalog is resolved.resolved.snapshot
+
+
+def test_an_unreadable_catalogue_fails_the_selection_loudly(monkeypatch):
+    from llm_kit.adapters import codex_catalog
+
+    def unreadable(cwd, **kwargs):
+        raise ModelResolutionError("catalog-unverified", "the Codex CLI printed its bundled catalogue")
+
+    monkeypatch.setattr(codex_catalog, "read_codex_catalog", unreadable)
+    with pytest.raises(ModelResolutionError) as caught:
+        create_backend("sol")
+    assert caught.value.reason == "catalog-unverified"
+
+
+# --- layers: a selector replaces the other ----------------------------------------------
+
+
+def test_a_user_layer_pin_replaces_the_shipped_family(world, monkeypatch):  # noqa: F811
+    fx.stub_catalog(monkeypatch)
+    world.user({"endpoints": {"sol": {"model": "gpt-6.1-sol"}}})
+    endpoint = models.load_model_config(project_root=str(world.project))["endpoints"]["sol"]
+    assert endpoint["model"] == "gpt-6.1-sol" and "model_family" not in endpoint
+    assert create_backend("sol", project_root=str(world.project)).model == "gpt-6.1-sol"
+    # a higher layer that names the family again replaces the pin
+    world.project_canonical({"endpoints": {"sol": {"model_family": "sol"}}})
+    endpoint = models.load_model_config(project_root=str(world.project))["endpoints"]["sol"]
+    assert endpoint["model_family"] == "sol" and "model" not in endpoint
+    assert create_backend("sol", project_root=str(world.project)).model == "gpt-6.2-sol"
+
+
+# --- effort: newest model first, then its menu --------------------------------------------
+
+
+def _luna(effort):
+    return EndpointEntry(id="l", base_url=None, model=None, kind=HARNESS_KIND, harness="codex",
+                         model_family="luna", effort=effort)
+
+
+def test_an_effort_override_replaces_a_default_the_model_does_not_list():
+    reader = lambda cwd, env=None: fx.snapshot()  # noqa: E731
+    with pytest.raises(ModelResolutionError) as caught:
+        resolve_entry(_luna("ultra"), reader=reader)
+    assert caught.value.reason == "effort-unsupported" and "gpt-6-luna" in str(caught.value)
+    resolved = resolve_entry(_luna("ultra"), effort="max", reader=reader)
+    assert (resolved.model, resolved.effort) == ("gpt-6-luna", "max")
+
+
+# --- describe: rankings, self, and no catalogue for a session -----------------------------
+
+
+def test_a_session_describe_reads_no_catalogue(monkeypatch):
+    reads = fx.stub_catalog(monkeypatch)
+    ranking = declaration.describe(["sol", "luna", "astra"], caller="session")
+    assert reads == []
+    assert {s.id: (s.model_family, s.model) for s in ranking.rendered_entries} == {
+        "sol": ("sol", None), "luna": ("luna", None), "astra": ("astra", None)
+    }
+
+
+def test_a_codex_session_is_matched_to_its_family_entry(monkeypatch):
+    reads = fx.stub_catalog(monkeypatch)
+    ranking = declaration.describe(["luna", "sol"], caller="session", self_ref="gpt-6.2-sol")
+    assert {s.id: s.is_self for s in ranking.rendered_entries} == {"luna": False, "sol": True}
+    assert reads == []
+
+
+def test_an_unresolvable_entry_is_unavailable_and_the_next_is_chosen(monkeypatch, tmp_path):
+    registry = tmp_path / "registry.yaml"
+    registry.write_text(
+        "models:\n"
+        "  nova: {harness: codex, model_family: nova}\n"
+        "  sol: {harness: codex, model_family: sol}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MODEL_ENDPOINTS_REGISTRY", str(registry))
+    reads = fx.stub_catalog(monkeypatch)
+    ranking = declaration.describe(["nova", "sol"], caller="process", backend_factory=create_backend)
+    nova = [d for d in ranking.dispositions if d.id == "nova"][0]
+    assert nova.disposition == declaration.DISPOSITION_UNAVAILABLE
+    assert "family-unknown" in nova.detail
+    assert ranking.default.id == "sol" and ranking.default.model == "gpt-6.2-sol"
+    assert ranking.default.selection.resolved.model == "gpt-6.2-sol"
+    assert len(reads) == 2  # one per ranked entry; dispatch reuses the selection
+
+
+# --- the pipeline route resolves once ------------------------------------------------------
+
+
+def test_a_pipeline_route_resolves_its_codex_entry_once(monkeypatch, tmp_path):
+    reads = fx.stub_catalog(monkeypatch)
+    pipeline_backends.reset_declared_entry_cache()
+    try:
+        backend = pipeline_backends.route(models=["sol"], project_root=str(tmp_path))
+        model = pipeline_backends.routed_model("requested", models=["sol"], project_root=str(tmp_path))
+    finally:
+        pipeline_backends.reset_declared_entry_cache()
+    assert model == "gpt-6.2-sol"
+    assert backend.catalog is not None
+    assert len(reads) == 1
+
+
+def test_a_codex_session_id_finds_its_family_seat_without_a_catalogue(monkeypatch):
+    """``models seats --self gpt-6.2-sol``: the self seat is the family entry, matched by grammar."""
+    from llm_kit.dispatch import seats
+    from llm_kit.registry.models import discover_model_entries
+
+    reads = fx.stub_catalog(monkeypatch)
+    entries = discover_model_entries()
+    self_entry = seats._resolve_self("gpt-6.2-sol", entries)  # noqa: SLF001 -- the matching rule itself
+    assert self_entry.id == "sol"
+    record = seats._self_record(self_entry)  # noqa: SLF001
+    assert record.to_json()["model_family"] == "sol" and record.model is None
+    assert reads == []

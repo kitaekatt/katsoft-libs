@@ -96,6 +96,7 @@ from llm_kit.registry.model_endpoints import (
     EndpointRegistryError,
     frontdoor_group_members,
 )
+from llm_kit.registry.model_family import ModelResolutionError, parse_slug
 from llm_kit.registry.models import EndpointResolveError, claude_cli_alias
 from llm_kit.dispatch.reachability import (
     DEFAULT_VERIFY_TIMEOUT_S,
@@ -133,6 +134,10 @@ DISPOSITION_OUT_OF_QUOTA = "out-of-quota"
 DISPOSITION_UNREACHABLE = "unreachable"
 DISPOSITION_UNRESOLVED = "unresolved"
 DISPOSITION_UNROUTABLE = "unroutable"
+#: A known entry whose model cannot be resolved here (a Codex family with no
+#: readable, fresh catalogue; a model the catalogue does not list). Distinct from
+#: ``unresolved``, which is an id nothing declares.
+DISPOSITION_UNAVAILABLE = "unavailable"
 DISPOSITION_REQUIREMENTS_MISMATCH = "requirements-mismatch"
 DISPOSITION_EXCLUDED = "excluded"
 DISPOSITION_SHADOWED_CORE = "shadowed-core"
@@ -419,6 +424,13 @@ class EntryState:
     reserve: float = 0
     observed_halt: bool = False
     ranking_cost_class: Optional[str] = field(default=None, repr=False, compare=False)
+    #: The Codex model family the entry names (``model`` is then the resolved id
+    #: when this ranking resolved it, else None).
+    model_family: Optional[str] = None
+    #: The backend selection the ranking built for this entry (process callers
+    #: with a backend factory); :func:`run` dispatches on it instead of
+    #: resolving the entry a second time.
+    selection: Any = field(default=None, repr=False, compare=False)
 
     @property
     def held_by_reserve(self) -> bool:
@@ -483,6 +495,8 @@ class EntryState:
             data["observed_halt"] = True
         if self.via is not None:
             data["via"] = self.via
+        if self.model_family is not None:
+            data["model_family"] = self.model_family
         return data
 
 
@@ -1010,6 +1024,9 @@ def describe(
             except (EndpointResolveError, EndpointRegistryError) as exc:
                 settle(DISPOSITION_UNROUTABLE if merged is not None else DISPOSITION_UNRESOLVED, str(exc))
                 return
+            except ModelResolutionError as exc:
+                settle(DISPOSITION_UNAVAILABLE, f"{exc.reason}: {exc}")
+                return
         elif merged is None:
             if injected:
                 settle(DISPOSITION_UNRESOLVED, "no registry entry")
@@ -1020,6 +1037,9 @@ def describe(
                 selection = _call_factory(create_backend, name, root)
             except (EndpointResolveError, EndpointRegistryError) as exc:
                 settle(DISPOSITION_UNRESOLVED, str(exc))
+                return
+            except ModelResolutionError as exc:
+                settle(DISPOSITION_UNAVAILABLE, f"{exc.reason}: {exc}")
                 return
         kind = getattr(merged, "kind", None) or getattr(selection, "kind", None) or TRANSPORT_KIND
         harness = getattr(merged, "harness", None)
@@ -1079,6 +1099,7 @@ def describe(
             "pos": pos, "index": index, "via": via, "name": name, "merged": merged,
             "kind": kind, "harness": harness, "backend_name": backend_name, "spec": spec,
             "pinned": pinned, "model": getattr(merged, "model", None) or getattr(selection, "model", None),
+            "model_family": getattr(merged, "model_family", None), "selection": selection,
             "verdict": verdict,
             "cost_class": verdict.cost_class if verdict is not None else None,
             "policy": policy,
@@ -1125,6 +1146,7 @@ def describe(
     candidates.sort(key=lambda c: c["pos"])
 
     self_model = None
+    self_family = None
     if self_ref is not None:
         self_entry = entries.get(self_ref)
         self_model = getattr(self_entry, "model", None) or self_ref
@@ -1132,6 +1154,10 @@ def describe(
             c["model"] == self_model for c in candidates
         ):
             self_model = claude_cli_alias(self_ref) or self_model
+        # A Codex session reports its concrete id (gpt-6.2-sol); the entry names
+        # its family. Matched by grammar alone: no catalogue is read.
+        parsed = parse_slug(self_ref) if self_entry is None else None
+        self_family = parsed.family if parsed is not None else None
 
     states: List[EntryState] = []
     for c in candidates:
@@ -1171,7 +1197,10 @@ def describe(
             usability=pinned.status if pinned is not None else None,
             pace=pace,
             usable=dispositions[pos].disposition == DISPOSITION_USABLE,
-            is_self=self_ref is not None and (name == self_ref or c["model"] == self_model),
+            is_self=self_ref is not None and (
+                name == self_ref or c["model"] == self_model
+                or (self_family is not None and c["model_family"] == self_family)
+            ),
             pace_note=note,
             remaining=shown.remaining if shown is not None else None,
             window_remaining=shown.window_remaining if shown is not None else None,
@@ -1182,6 +1211,8 @@ def describe(
             reserve=policy.reserve,
             observed_halt=pinned.observed_halt if pinned is not None else False,
             ranking_cost_class=c["cost_class"],
+            model_family=c["model_family"],
+            selection=c["selection"],
             **costed,
         ))
 
@@ -1680,7 +1711,9 @@ def run(
         chosen = ranking.default
         assert chosen is not None  # describe() raises the floor otherwise
         number = len(attempts) + 1
-        selection = _call_factory(backend_factory, chosen.id, root)
+        # The ranking resolved the chosen entry already (one catalogue read per
+        # selection); a ranking built without a factory did not.
+        selection = chosen.selection if chosen.selection is not None else _call_factory(backend_factory, chosen.id, root)
         options = request.options or BackendOptions()
         if options.effort is None and getattr(selection, "effort", None):
             options = replace(options, effort=selection.effort)
@@ -1830,6 +1863,7 @@ __all__ = [
     "DISPOSITION_UNREACHABLE",
     "DISPOSITION_UNRESOLVED",
     "DISPOSITION_UNROUTABLE",
+    "DISPOSITION_UNAVAILABLE",
     "DISPOSITION_USABLE",
     "FALLTHROUGH_BUSY",
     "FALLTHROUGH_GROUP_EXHAUSTED",

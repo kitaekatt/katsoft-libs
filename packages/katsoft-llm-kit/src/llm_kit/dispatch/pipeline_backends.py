@@ -79,7 +79,7 @@ _PLANS: Dict[str, _Plan] = {
         unless_none=("default_timeout_s", "retry_max_attempts", "retry_cooldown_s", "runner"),
     ),
     BACKEND_CODEX_CLI: _Plan(
-        always=("argv_prefix",), unless_none=("default_timeout_s", "runner"),
+        always=("argv_prefix",), unless_none=("default_timeout_s", "runner", "catalog"),
     ),
     BACKEND_OPENCODE_CLI: _Plan(
         always=("argv_prefix",), unless_none=("default_timeout_s", "runner"),
@@ -88,7 +88,7 @@ _PLANS: Dict[str, _Plan] = {
 
 _SPEC_OPTIONS = (
     "endpoint", "project_root", "client", "default_timeout_s", "retry_max_attempts",
-    "retry_cooldown_s", "diagnostics_dir", "executable", "argv_prefix", "runner",
+    "retry_cooldown_s", "diagnostics_dir", "executable", "argv_prefix", "runner", "catalog",
 )
 
 

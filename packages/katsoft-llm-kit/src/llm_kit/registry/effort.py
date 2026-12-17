@@ -304,9 +304,10 @@ CODEX_HARNESS = "codex"
 OPENCODE_HARNESS = "opencode"
 CLAUDE_HARNESS = "claude"
 
-# `xhigh` is intentionally present even though some Codex help output omits
-# it. The accepted menu is a runtime contract, not a transcription of one
-# version's help text, so an undocumented but accepted level must survive.
+# The efforts every Codex model of the 2026-10 catalogue accepted. Kept as a
+# public name only: a Codex model's menu is model-defined, read from the Codex
+# catalogue at dispatch (llm_kit.registry.model_family), so no validator and no
+# harness menu below uses this tuple.
 CODEX_EFFORT_ORDER = ("low", "medium", "high", "xhigh", "max")
 
 # The claude CLI receives the effort as ``--effort <value>`` from
@@ -317,10 +318,11 @@ CLAUDE_EFFORT_ORDER = ("low", "medium", "high", "xhigh", "max")
 # Ordered effort menus per harness name, low to high. Keyed by the registry's
 # harness name, which also covers ``claude`` (the claude CLI is driven by a
 # completion backend, not a harness adapter). OpenCode's menu is
-# provider-defined, so it reports an empty ordered menu.
+# provider-defined and Codex's model-defined (its catalogue's, per model), so
+# both report an empty ordered menu here.
 _HARNESS_EFFORT_ORDERS: Dict[str, tuple[str, ...]] = {
     CLAUDE_HARNESS: CLAUDE_EFFORT_ORDER,
-    CODEX_HARNESS: CODEX_EFFORT_ORDER,
+    CODEX_HARNESS: (),
     OPENCODE_HARNESS: (),
 }
 
@@ -338,7 +340,9 @@ class HarnessAdapterError(ValueError):
 def harness_effort_order(harness: str) -> tuple[str, ...]:
     """The accepted efforts for registry harness ``harness``, low to high.
 
-    Empty for a harness whose menu is provider-defined. Raises
+    Empty for a harness whose menu is provider-defined (``opencode``) or
+    model-defined (``codex``: resolve the model, and its catalogue menu is in
+    :class:`llm_kit.registry.model_family.ResolvedModel`). Raises
     ``HarnessAdapterError`` for a harness name this module does not know.
     """
     try:
@@ -375,8 +379,8 @@ def effort_menu(endpoint: str) -> "tuple[str, ...]":
 
     A transport entry resolves its menu from its effort style (see
     :func:`style_effort_menu`). A harness entry resolves it from its harness
-    name (``codex`` and ``claude`` have fixed menus; ``opencode`` is
-    provider-defined and empty). An endpoint that delivers no effort has an
+    name (``claude`` has a fixed menu; ``opencode`` is provider-defined and
+    ``codex`` model-defined, so both are empty here). An endpoint that delivers no effort has an
     empty menu. Raises ``EndpointRegistryError`` for an unknown endpoint.
     """
     menu, _style = _endpoint_menu(endpoint)

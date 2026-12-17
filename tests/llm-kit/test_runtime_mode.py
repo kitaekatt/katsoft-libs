@@ -463,6 +463,18 @@ from pathlib import Path
 if sys.argv[1:] == ["--version"]:
     print("codex-cli 9.9.9")
     raise SystemExit(0)
+if sys.argv[1:] == ["debug", "models"]:
+    # The real CLI refreshes models_cache.json and prints the same records.
+    import datetime, json
+    record = {"slug": "gpt-x", "visibility": "list", "default_reasoning_level": "medium", "upgrade": None,
+              "supported_reasoning_levels": [{"effort": e} for e in ("low", "medium", "high")]}
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    home = Path(os.environ["CODEX_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "models_cache.json").write_text(json.dumps(
+        {"fetched_at": stamp, "client_version": "9.9.9", "models": [record]}), encoding="utf-8")
+    print(json.dumps({"models": [record]}))
+    raise SystemExit(0)
 out = Path(sys.argv[sys.argv.index("-o") + 1])
 sys.stdin.read()
 mode = os.environ["FAKE_CODEX_MODE"]
@@ -491,6 +503,7 @@ def _fake_codex_env(tmp_path: Path, mode: str) -> tuple[dict[str, str], Path]:
     work = tmp_path / "work"
     work.mkdir(exist_ok=True)
     env["FAKE_CODEX_MODE"] = mode
+    env["CODEX_HOME"] = str(tmp_path / "codex-home")
     return env, work
 
 

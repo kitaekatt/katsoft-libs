@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "llm-kit.codex-model-catalog/v1",
+  "title": "Codex CLI model catalogue, as llm-kit reads it",
+  "description": "The part of the Codex CLI's model catalogue llm-kit reads: the JSON `codex debug models` prints (models only) and the CLI's own cache file `$CODEX_HOME/models_cache.json` (models plus fetched_at and client_version). The Codex CLI writes both; llm-kit never writes either. Other keys are allowed and ignored. Reader rules the subset cannot state: a slug appears once; an effort appears once per model and matches [a-z][a-z0-9_-]*; fetched_at is ISO 8601 with a time zone. Written in llm-scripting-kit.json-schema-subset/v1. Contract: docs/reference/llm-kit-formats.md.",
+  "type": "object",
+  "properties": {
+    "models": {"type": "array", "items": {"$ref": "#/$defs/model"}},
+    "fetched_at": {"type": "string", "minLength": 1},
+    "client_version": {"type": "string", "minLength": 1},
+    "etag": {"type": "string"},
+    "identity": {"type": ["string", "null"]}
+  },
+  "required": ["models"],
+  "additionalProperties": true,
+  "$defs": {
+    "model": {
+      "type": "object",
+      "properties": {
+        "slug": {"type": "string", "minLength": 1},
+        "visibility": {"type": "string", "minLength": 1},
+        "supported_reasoning_levels": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "properties": {"effort": {"type": "string", "minLength": 1}},
+            "required": ["effort"],
+            "additionalProperties": true
+          }
+        },
+        "default_reasoning_level": {"type": ["string", "null"]},
+        "upgrade": {"type": ["object", "null"]}
+      },
+      "required": ["slug", "visibility"],
+      "additionalProperties": true
+    }
+  }
+}

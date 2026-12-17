@@ -33,7 +33,7 @@ from llm_kit.cli._common import (
     _add_requirements_arg,
     _backend_factory,
     _declared_models,
-    _first_usable,
+    _first_usable_state,
     _json,
     _load_requirements,
     guarded,
@@ -149,13 +149,16 @@ def _request_from_flags(args: argparse.Namespace) -> "tuple[str, str, Any, Backe
     requirements = _load_requirements(args.requirements)
     if requirements is not None and not declared:
         raise ValueError("--requirements needs --models: it filters a declaration")
-    selection = create_backend(
-        _first_usable(declared, args.project_root) if declared and requirements is None
-        else _first_usable(declared, args.project_root, requirements) if declared else None,
-        model=args.model,
-        cheap=flag("cheap"),
-        project_root=args.project_root,
-    )
+    state = _first_usable_state(declared, args.project_root, requirements) if declared else None
+    selection = getattr(state, "selection", None)
+    if selection is None or args.model or flag("cheap"):
+        # No ranked selection to reuse, or a per-entry override that selects another model.
+        selection = create_backend(
+            state.id if state is not None else None,
+            model=args.model,
+            cheap=flag("cheap"),
+            project_root=args.project_root,
+        )
     options = BackendOptions(
         max_tokens=flag("max_tokens"),
         temperature=flag("temperature"),

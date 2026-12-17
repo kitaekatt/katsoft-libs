@@ -15,12 +15,18 @@ absolute prompt file when a caller wants the ready-to-pipe invocation object.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import shutil
 from dataclasses import dataclass
 from typing import ClassVar, Optional, Sequence, Union
 
-from llm_kit.adapters import codex_command
+from llm_kit.adapters import codex_catalog, codex_command
 from llm_kit.registry.model_endpoints import HARNESS_KIND, EndpointEntry
+from llm_kit.registry.model_family import (
+    ModelResolutionError,
+    ResolvedModel,
+    resolve_in_snapshot,
+)
 from llm_kit.registry.effort import (
     CLAUDE_EFFORT_ORDER,
     CLAUDE_HARNESS,
@@ -40,6 +46,9 @@ EffortMenu = Optional[frozenset[str]]
 OPENCODE_EXECUTABLE = "opencode"
 OPENCODE_AGENT = "build"
 
+#: The efforts every Codex model of the 2026-10 catalogue accepted. Kept as a
+#: public name; no validator reads it: a Codex model's menu is its catalogue menu
+#: (:class:`CodexAdapter`, :mod:`llm_kit.registry.model_family`).
 CODEX_EFFORT_MENU = frozenset(CODEX_EFFORT_ORDER)
 
 
@@ -95,7 +104,7 @@ class HarnessAdapter:
     effort_menu: ClassVar[EffortMenu]
 
     def accepted_efforts(self) -> EffortMenu:
-        """Return the accepted menu, or None for a provider-defined menu."""
+        """Return the accepted menu, or None for a provider- or model-defined menu."""
         return self.effort_menu
 
     def is_available(self) -> bool:
@@ -166,6 +175,8 @@ class HarnessAdapter:
             raise HarnessAdapterError(
                 f"entry '{entry.id}' names harness {entry.harness!r}, not {self.name!r}"
             )
+        if getattr(entry, "model_family", None) is not None and not entry.model:
+            return
         if not isinstance(entry.model, str) or not entry.model:
             raise HarnessAdapterError(
                 f"entry '{entry.id}' has no non-empty model for {self.name}"
@@ -221,7 +232,8 @@ class CodexAdapter(HarnessAdapter):
     argv_prefix: Optional[Sequence[str]] = None
 
     name: ClassVar[str] = CODEX_HARNESS
-    effort_menu: ClassVar[EffortMenu] = CODEX_EFFORT_MENU
+    #: Model-defined: each model's menu is its Codex catalogue's (see build_argv).
+    effort_menu: ClassVar[EffortMenu] = None
 
     def build_argv(
         self,
@@ -233,6 +245,7 @@ class CodexAdapter(HarnessAdapter):
         output_file: Optional[PathLike] = None,
         effort: Optional[str] = None,
         add_dirs: Sequence[PathLike] = (),
+        resolved: Optional[ResolvedModel] = None,
     ) -> list[str]:
         """Build one Codex argv, leaving the brief on stdin.
 
@@ -241,17 +254,35 @@ class CodexAdapter(HarnessAdapter):
         session scratchpad is outside the writable root, so a unit told to
         write there exits 0 having written nothing. An adapter that cannot
         express the flag would render a command missing it.
+
+        The model and its effort menu come from ``resolved`` (a selection's
+        resolution of ``entry``); without it the entry is resolved here against
+        one Codex catalogue snapshot read in ``cwd`` (a ``model_family`` entry
+        takes its newest listed member). The effective effort (``effort``, else
+        the entry's default) must be on that model's menu. A command built
+        without reading the catalogue uses
+        :func:`llm_kit.adapters.codex_command.build_codex_exec_argv` directly.
         """
         self._check_entry(entry)
         self._validate_prompt_args(
             prompt=prompt, prompt_file=prompt_file
         )
-        effective_effort = self._effective_effort(entry, effort)
         _absolute_path(cwd, "cwd")
         if output_file is not None:
             _absolute_path(output_file, "output_file")
+        if resolved is None:
+            resolved = self._resolve(entry, cwd)
+        effective_effort = effort if effort is not None else entry.effort
+        if effective_effort is not None and (not isinstance(effective_effort, str) or not effective_effort):
+            raise HarnessAdapterError(
+                f"{self.name} effort must be a non-empty string (got {effective_effort!r})"
+            )
+        try:
+            resolved.check_effort(effective_effort, subject=self.name)
+        except ModelResolutionError as exc:
+            raise HarnessAdapterError(str(exc)) from exc
 
-        kwargs = {"root": cwd, "model": entry.model}
+        kwargs = {"root": cwd, "model": resolved.model}
         if effective_effort is not None:
             kwargs["effort"] = effective_effort
         if output_file is not None:
@@ -263,6 +294,18 @@ class CodexAdapter(HarnessAdapter):
         if self.argv_prefix is not None:
             kwargs["argv_prefix"] = self.argv_prefix
         return codex_command.build_codex_exec_argv(**kwargs)
+
+    def _resolve(self, entry: EndpointEntry, cwd: PathLike) -> ResolvedModel:
+        """Resolve ``entry`` against one catalogue snapshot read in ``cwd``."""
+        try:
+            snapshot = codex_catalog.read_codex_catalog(
+                Path(os.fspath(cwd)), argv_prefix=self.argv_prefix
+            )
+            if getattr(entry, "model_family", None) is not None:
+                return resolve_in_snapshot(snapshot, entry_id=entry.id, model_family=entry.model_family)
+            return resolve_in_snapshot(snapshot, entry_id=entry.id, model=entry.model)
+        except ModelResolutionError as exc:
+            raise HarnessAdapterError(f"{self.name}: {exc.reason}: {exc}") from exc
 
     def is_available(self) -> bool:
         """Use the Codex presence detector, without a model run."""

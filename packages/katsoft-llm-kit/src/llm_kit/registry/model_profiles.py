@@ -1,28 +1,27 @@
 """Measured, exact-model reasoning-effort menus.
 
 An effort menu is a fact about ONE model reached over ONE route. A measured
-control can also require a specific wire style. ``gpt-6-luna`` stops at ``max`` while
-``gpt-6.1-sol`` also takes ``ultra``; the Claude CLI takes no ``none``; one
-OpenRouter model takes ``none`` and another does not. This module is the single
-library-owned table of those menus. Catalogue writes and selection resolution
-use the effective menu. Harness adapters use the validator below. The direct
-OpenAI-compatible SDK seam remains an unvalidated escape hatch for model controls.
+control can also require a specific wire style. The Claude CLI takes no
+``none``; one OpenRouter model takes ``none`` and another does not. This module
+is the library-owned table of the Claude and OpenRouter menus. Catalogue writes
+and selection resolution use the effective menu. Harness adapters use the
+validator below. The direct OpenAI-compatible SDK seam remains an unvalidated
+escape hatch for model controls.
 
-The data is MEASURED AT BUILD TIME and shipped as data. Nothing here (or in any
-module of the library) reads a user cache, ``~/.codex``, ``~/.claude`` or the
-network at runtime: a plain ``pip install`` user with no AI harness gets the
-same menus as a developer with every CLI installed. Each profile records where
-its menu came from and the day it was taken; a model that is not listed has NO
-exact menu, and the library invents none for it.
+Codex menus are NOT here. A Codex model's menu is the ``supported_reasoning_levels``
+of that model in the active Codex CLI's catalogue, read when the model is
+selected for dispatch (:mod:`llm_kit.registry.model_family`,
+:mod:`llm_kit.adapters.codex_catalog`), so a new model or a new effort token
+needs no library release.
+
+The data below is MEASURED AT BUILD TIME and shipped as data. Nothing in this
+module reads a user cache, ``~/.claude`` or the network: a plain ``pip install``
+user with no AI harness gets the same menus as a developer with every CLI
+installed. Each profile records where its menu came from and the day it was
+taken; a model that is not listed has NO exact menu, and the library invents
+none for it.
 
 Measurement sources:
-
-``codex-models-cache``
-    The ``supported_reasoning_levels`` of each model in the Codex CLI's own
-    model catalogue (``models_cache.json``, ``client_version`` 0.164.0,
-    ``fetched_at`` 2026-10-23T15:06:47Z, etag ``W/"fe5e2fa610e3b662921d8017e51d5938"``).
-    It is the CLI's statement of what it accepts for ``model_reasoning_effort``;
-    it is not a live call per level. Codex exposes no ``none``.
 
 ``claude-code-model-table``
     The ``runtime.effort_levels`` of each model in the static model table that
@@ -61,6 +60,8 @@ ROUTE_CODEX = "codex"
 ROUTE_CLAUDE = "claude"
 ROUTE_OPENROUTER = "openrouter"
 ROUTES = (ROUTE_CODEX, ROUTE_CLAUDE, ROUTE_OPENROUTER)
+#: Routes whose menus are read from the harness catalogue at dispatch, never shipped.
+CATALOG_ROUTES = (ROUTE_CODEX,)
 
 
 def route_of_base_url(base_url: Optional[str]) -> Optional[str]:
@@ -76,7 +77,6 @@ def route_of_base_url(base_url: Optional[str]) -> Optional[str]:
 #: against this scale when the module is imported, so a typo fails loudly there.
 EFFORT_SCALE = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 
-SOURCE_CODEX = "codex-models-cache"
 SOURCE_CLAUDE = "claude-code-model-table"
 SOURCE_OPENROUTER = "openrouter-models-api"
 SOURCE_OPENROUTER_LIVE = "openrouter-live-probe"
@@ -85,6 +85,8 @@ SOURCE_OPENROUTER_LIVE = "openrouter-live-probe"
 MENU_EXACT_MODEL = "library-model"
 MENU_ENDPOINT_STYLE = "library-endpoint-style"
 MENU_NONE = "none"
+#: The menu is the harness catalogue's, read at dispatch; listing reads no catalogue.
+MENU_HARNESS_CATALOG = "harness-catalog"
 
 
 @dataclass(frozen=True)
@@ -105,8 +107,8 @@ class ModelProfile:
     required_effort_style: Optional[str] = None
 
     def __post_init__(self) -> None:
-        if self.route not in ROUTES:
-            raise ValueError(f"profile {self.model!r}: unknown route {self.route!r}")
+        if self.route not in ROUTES or self.route in CATALOG_ROUTES:
+            raise ValueError(f"profile {self.model!r}: route {self.route!r} has no shipped profiles")
         if not self.model:
             raise ValueError(f"profile {self.route}/{self.model!r}: model is required")
         if self.required_effort_style is not None and self.required_effort_style not in DELIVERING_STYLES:
@@ -145,14 +147,8 @@ class ModelProfile:
 
 _MEASURED_ON = "2026-10-23"
 
-_CODEX_THROUGH_MAX = ("low", "medium", "high", "xhigh", "max")
-_CODEX_THROUGH_ULTRA = _CODEX_THROUGH_MAX + ("ultra",)
 _CLAUDE_THROUGH_MAX = ("low", "medium", "high", "xhigh", "max")
 _CLAUDE_NO_XHIGH = ("low", "medium", "high", "max")
-
-
-def _codex(model: str, efforts: "tuple[str, ...]", note: str = "") -> ModelProfile:
-    return ModelProfile(ROUTE_CODEX, model, efforts, SOURCE_CODEX, _MEASURED_ON, note)
 
 
 def _claude(model: str, efforts: "tuple[str, ...]") -> ModelProfile:
@@ -160,24 +156,6 @@ def _claude(model: str, efforts: "tuple[str, ...]") -> ModelProfile:
 
 
 PROFILES: "tuple[ModelProfile, ...]" = (
-    # Codex: gpt-6.2-sol, gpt-6.1-sol, gpt-6-sol, gpt-6.3-astra and the gpt-5.6 workhorses list
-    # ``ultra`` (described by the CLI as maximum reasoning with automatic task
-    # delegation); the luna models stop at ``max``.
-    _codex("gpt-6.2-sol", _CODEX_THROUGH_ULTRA),
-    _codex("gpt-6.1-sol", _CODEX_THROUGH_ULTRA, "older generation in the Codex catalogue"),
-    _codex("gpt-6-sol", _CODEX_THROUGH_ULTRA),
-    _codex(
-        "gpt-6.3-astra",
-        _CODEX_THROUGH_ULTRA,
-        "Codex catalogue of 2026-12-16 also lists a 'persistent' level, which is "
-        "not on EFFORT_SCALE and is not offered here",
-    ),
-    _codex("gpt-6.2-astra", _CODEX_THROUGH_ULTRA, "older generation in the Codex catalogue"),
-    _codex("gpt-6-astra", _CODEX_THROUGH_ULTRA, "older generation in the Codex catalogue"),
-    _codex("gpt-6-luna", _CODEX_THROUGH_MAX),
-    _codex("gpt-5.6-sol", _CODEX_THROUGH_ULTRA, "older generation in the Codex catalogue"),
-    _codex("gpt-5.6-terra", _CODEX_THROUGH_ULTRA, "older generation in the Codex catalogue"),
-    _codex("gpt-5.6-luna", _CODEX_THROUGH_MAX, "older generation in the Codex catalogue"),
     # Claude CLI, exact ids from the shipped model table.
     _claude("claude-opus-5-5", _CLAUDE_THROUGH_MAX),
     _claude("claude-sonnet-5-5", _CLAUDE_THROUGH_MAX),
@@ -327,6 +305,7 @@ __all__ = [
     "EFFORT_SCALE",
     "MENU_ENDPOINT_STYLE",
     "MENU_EXACT_MODEL",
+    "MENU_HARNESS_CATALOG",
     "MENU_NONE",
     "ModelProfile",
     "PROFILES",
@@ -334,8 +313,8 @@ __all__ = [
     "ROUTE_CLAUDE",
     "ROUTE_CODEX",
     "ROUTE_OPENROUTER",
+    "CATALOG_ROUTES",
     "SOURCE_CLAUDE",
-    "SOURCE_CODEX",
     "SOURCE_OPENROUTER",
     "SOURCE_OPENROUTER_LIVE",
     "check_effort",

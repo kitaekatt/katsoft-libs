@@ -605,7 +605,7 @@ def pipeline(home, tmp_path, monkeypatch, probes):
     monkeypatch.setenv("MODEL_ENDPOINTS_REGISTRY", str(write(tmp_path / "registry.yaml", _REGISTRY)))
     monkeypatch.delenv(backends.MODELS_ENV, raising=False)
     fakes = {}
-    monkeypatch.setattr(backends, "_backend_for_entry", lambda entry: fakes[entry.id])
+    monkeypatch.setattr(backends, "_backend_for_entry", lambda entry, resolved=None: fakes[entry.id])
     backends.reset_declared_entry_cache()
     yield SimpleNamespace(backends=backends, fakes=fakes, probes=probes)
     backends.reset_declared_entry_cache()

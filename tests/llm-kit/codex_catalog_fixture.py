@@ -111,3 +111,36 @@ class FakeCodex:
     @property
     def model_reads(self) -> int:
         return sum(1 for c in self.calls if c["argv"][-1] == "models")
+
+
+def snapshot(models: Optional[list] = None, *, codex_home: Path = Path("codex-home")) -> Any:
+    """An accepted snapshot of ``models`` (default: :func:`remote_models`), taken at :data:`NOW`."""
+    from llm_kit.registry.model_family import accept_snapshot
+
+    return accept_snapshot(
+        printed(models), cache(models), cli_version=CLI_VERSION, now=NOW, codex_home=codex_home
+    )
+
+
+def extra_models(*slugs: str) -> list:
+    """:func:`remote_models` plus a listed record for each of ``slugs`` (ids a test names)."""
+    known = {record["slug"] for record in remote_models()}
+    return remote_models() + [model(slug) for slug in slugs if slug not in known]
+
+
+def stub_catalog(monkeypatch: Any, *slugs: str) -> list:
+    """Serve :func:`snapshot` (plus ``slugs``) from every catalogue read; returns the read cwds.
+
+    Patches :func:`llm_kit.adapters.codex_catalog.read_codex_catalog`, the one
+    reader the backend, the adapter and model resolution call.
+    """
+    from llm_kit.adapters import codex_catalog
+
+    reads: list = []
+
+    def read(cwd: Any, **kwargs: Any) -> Any:
+        reads.append(Path(cwd))
+        return snapshot(extra_models(*slugs))
+
+    monkeypatch.setattr(codex_catalog, "read_codex_catalog", read)
+    return reads

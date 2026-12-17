@@ -38,6 +38,9 @@ Each format has one id and one JSON Schema file in this package:
   ``llm-kit models describe --claude-usage``.
 - ``llm-kit.claude-process-usage-cache/v1``: successfully parsed process usage
   windows cached for the short refresh throttle.
+- ``llm-kit.codex-model-catalog/v1``: the Codex CLI's model catalogue, as
+  ``codex debug models`` prints it and as its ``models_cache.json`` stores it
+  (:mod:`llm_kit.adapters.codex_catalog`); read, never written.
 
 The schemas are written in ``llm-scripting-kit.json-schema-subset/v1``, so
 :mod:`llm_kit.schema.json_schema` checks and validates them with no third-party
@@ -74,6 +77,7 @@ __all__ = [
     "USAGE_VERDICTS_V1",
     "CLAUDE_HOST_USAGE_V1",
     "CLAUDE_PROCESS_USAGE_CACHE_V1",
+    "CODEX_MODEL_CATALOG_V1",
     "SCHEMA_FILES",
     "load_schema",
 ]
@@ -116,6 +120,8 @@ MODEL_OVERRIDES_V1 = "llm-kit.model-overrides/v1"
 USAGE_VERDICTS_V1 = "llm-kit.usage-verdicts/v1"
 CLAUDE_HOST_USAGE_V1 = "llm-kit.claude-host-usage/v1"
 CLAUDE_PROCESS_USAGE_CACHE_V1 = "llm-kit.claude-process-usage-cache/v1"
+#: The Codex CLI's model catalogue (printed, or its cache file), as llm-kit reads it.
+CODEX_MODEL_CATALOG_V1 = "llm-kit.codex-model-catalog/v1"
 
 #: Format id -> the schema file name in this package. The file's ``$id`` is the format id.
 SCHEMA_FILES = {
@@ -139,6 +145,7 @@ SCHEMA_FILES = {
     USAGE_VERDICTS_V1: "usage-verdicts.v1.schema.json",
     CLAUDE_HOST_USAGE_V1: "claude-host-usage.v1.schema.json",
     CLAUDE_PROCESS_USAGE_CACHE_V1: "claude-process-usage-cache.v1.schema.json",
+    CODEX_MODEL_CATALOG_V1: "codex-model-catalog.v1.schema.json",
 }
 
 

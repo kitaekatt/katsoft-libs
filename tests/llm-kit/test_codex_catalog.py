@@ -100,3 +100,19 @@ def test_a_corrupt_cache_is_unreadable(tmp_path):
     (home / "models_cache.json").write_text(json.dumps([1]), encoding="utf-8")
     with pytest.raises(ModelResolutionError):
         _read(tmp_path, fx.FakeCodex())
+
+
+def test_the_schema_admits_what_the_reader_accepts_and_refuses_a_record_without_a_slug():
+    """The fixture shapes (printed and cached) conform; a record the reader refuses does not."""
+    from llm_kit.registry.model_family import parse_catalog
+    from llm_kit.schema import formats
+    from llm_kit.schema.json_schema import validate
+
+    schema = formats.load_schema(formats.CODEX_MODEL_CATALOG_V1)
+    for document in (fx.printed(), fx.cache()):
+        assert not validate(schema, document)
+        parse_catalog(document)
+    bad = fx.printed([{"visibility": "list"}])
+    assert validate(schema, bad)
+    with pytest.raises(ModelResolutionError, match="no slug"):
+        parse_catalog(bad)

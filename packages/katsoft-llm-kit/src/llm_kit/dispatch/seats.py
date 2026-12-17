@@ -13,6 +13,7 @@ from llm_kit.registry.model_endpoints import (
     EndpointRegistryError,
 )
 from llm_kit.registry.models import claude_cli_alias, discover_model_entries, load_model_config
+from llm_kit.registry.model_family import parse_slug
 from llm_kit.dispatch.reachability import (
     DEFAULT_VERIFY_TIMEOUT_S,
     STATUS_REACHABLE,
@@ -35,14 +36,16 @@ class SeatSelf:
     """The classified harness entry used as the discovery reference."""
 
     endpoint: str
-    model: str
+    model: Optional[str]
     tier: int
     band: str
     family: str
     harness: Optional[str]
+    #: The Codex model family a family entry names (``model`` is then None).
+    model_family: Optional[str] = None
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        result = {
             "endpoint": self.endpoint,
             "model": self.model,
             "tier": self.tier,
@@ -50,6 +53,9 @@ class SeatSelf:
             "family": self.family,
             "harness": self.harness,
         }
+        if self.model_family is not None:
+            result["model_family"] = self.model_family
+        return result
 
 
 @dataclass(frozen=True)
@@ -63,7 +69,7 @@ class Seat:
 
     relation: str
     endpoint: str
-    model: str
+    model: Optional[str]
     tier: int
     band: str
     family: str
@@ -72,6 +78,8 @@ class Seat:
     budget: Optional[Budget] = None
     disabled: bool = False
     reserve: float = 0
+    #: The Codex model family a family entry names (``model`` is then None).
+    model_family: Optional[str] = None
 
     def to_json(self) -> dict[str, Any]:
         result = {
@@ -88,6 +96,8 @@ class Seat:
         }
         if self.budget is not None:
             result["budget"] = self.budget.to_json()
+        if self.model_family is not None:
+            result["model_family"] = self.model_family
         return result
 
 
@@ -96,14 +106,16 @@ class UnclassifiedEntry:
     """A harness entry missing tier or family metadata."""
 
     endpoint: str
-    model: str
+    model: Optional[str]
     tier: Optional[int]
     band: Optional[str]
     family: Optional[str]
     harness: Optional[str]
+    #: The Codex model family a family entry names (``model`` is then None).
+    model_family: Optional[str] = None
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        result = {
             "endpoint": self.endpoint,
             "model": self.model,
             "tier": self.tier,
@@ -111,6 +123,9 @@ class UnclassifiedEntry:
             "family": self.family,
             "harness": self.harness,
         }
+        if self.model_family is not None:
+            result["model_family"] = self.model_family
+        return result
 
 
 @dataclass(frozen=True)
@@ -170,6 +185,14 @@ def _resolve_self(self_ref: str, entries: dict[str, EndpointEntry]) -> EndpointE
             entry for entry in entries.values()
             if entry.kind == HARNESS_KIND and entry.model == alias
         ]
+    parsed = parse_slug(self_ref)
+    if not matches and parsed is not None:
+        # A Codex session reports its concrete id (gpt-6.2-sol) while the entry
+        # names its family; matched by the slug grammar, with no catalogue read.
+        matches = [
+            entry for entry in entries.values()
+            if entry.kind == HARNESS_KIND and getattr(entry, "model_family", None) == parsed.family
+        ]
     if not matches:
         raise SeatResolutionError(f"unknown self endpoint or model '{self_ref}'")
     if len(matches) > 1:
@@ -194,6 +217,7 @@ def _self_record(entry: EndpointEntry) -> SeatSelf:
         band=_BANDS[entry.tier],
         family=entry.family,
         harness=entry.harness,
+        model_family=getattr(entry, "model_family", None),
     )
 
 
@@ -214,6 +238,7 @@ def _candidate_record(
         band=_BANDS[entry.tier],
         family=entry.family,
         harness=entry.harness,
+        model_family=getattr(entry, "model_family", None),
         reachability=reachability,
         budget=budget,
         disabled=policy.disabled,
@@ -306,6 +331,7 @@ def discover_seats(
             band=_BANDS.get(entry.tier),
             family=entry.family,
             harness=entry.harness,
+            model_family=getattr(entry, "model_family", None),
         )
         for entry in sorted(entries.values(), key=lambda item: item.id)
         if entry.kind == HARNESS_KIND

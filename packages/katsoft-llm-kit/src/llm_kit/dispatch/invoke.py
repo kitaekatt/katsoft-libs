@@ -94,6 +94,7 @@ from llm_kit.registry import consent as consent_store
 from llm_kit.registry.cost import COST_CLASSES, HarnessAuth, classify
 from llm_kit.registry.effort import REASONING_KEY, REASONING_OBJECT, plan_effort
 from llm_kit.registry.model_endpoints import EndpointRegistryError
+from llm_kit.registry.model_family import ModelResolutionError
 from llm_kit.registry.models import (
     EndpointResolveError,
     ModelResolveError,
@@ -338,8 +339,19 @@ def invoke(
         requested_effort, effort_source = None, EFFORT_FROM_NONE
     # The model id the endpoint is sent: the row's wire_model, else its model.
     wire_model = project_models.wire_model_of(row)
-    if requested_effort is not None:
-        menu = tuple(project_models.library_effort_menu(info, wire_model))
+    library_menu = project_models.library_effort_menu(info, wire_model)
+    if requested_effort is not None and library_menu is None and "efforts" in row:
+        # A Codex row: the declared subset binds here; the model's catalogue menu
+        # binds once the selection below has resolved it.
+        if requested_effort not in row["efforts"]:
+            raise InvokeRefusal(
+                KIND_EFFORT,
+                f"effort {requested_effort!r} is not accepted for {row_id!r} (accepted: "
+                f"{', '.join(row['efforts']) or 'none -- this model has no effort dial; send null'}); "
+                "nothing was dispatched",
+            )
+    elif requested_effort is not None and library_menu is not None:
+        menu = tuple(library_menu)
         allowed = tuple(row["efforts"]) if "efforts" in row else menu
         if requested_effort not in allowed:
             no_dial = not allowed and (
@@ -393,6 +405,17 @@ def invoke(
         selection = backend_factory(row["endpoint"], model=wire_model, project_root=str(root), **extra)
     except (EndpointResolveError, ModelResolveError, EndpointRegistryError) as exc:
         raise InvokeRefusal(KIND_CONFIGURATION, str(exc)) from None
+    except ModelResolutionError as exc:
+        raise InvokeRefusal(KIND_CONFIGURATION, f"{exc.reason}: {exc}") from None
+    resolved_menu = getattr(getattr(selection, "resolved", None), "efforts", None)
+    if requested_effort is not None and library_menu is None and resolved_menu is not None:
+        if requested_effort not in resolved_menu:
+            raise InvokeRefusal(
+                KIND_EFFORT,
+                f"effort {requested_effort!r} is not accepted for {row_id!r}: model "
+                f"{selection.model!r} accepts {', '.join(resolved_menu) or 'none'} (Codex catalogue); "
+                "nothing was dispatched",
+            )
     backend = selection.backend
     row_extras = dict(wanted["extras"])
     row_codex_config = parse_codex_config(row_extras.get("codex_config"), what="request_defaults.extras.codex_config")

@@ -78,6 +78,7 @@ from .model_endpoints import (
     parse_billing_mode,
     parse_billing_owner,
     parse_harness_endpoint,
+    parse_harness_model,
     parse_classification_fields,
     parse_effort_style,
     parse_frontdoor,
@@ -119,25 +120,26 @@ DEFAULT_MODEL_CONFIG = {
         # models are deliberately NOT shipped: they name providers from the
         # user's own opencode config, which this repo neither ships nor reads,
         # so there is no default that would resolve anywhere but here.
-        # sol and luna name the newest ids of their families as the Codex
-        # catalogue lists them (codex-cli 0.178.0, 2026-12-17,
-        # llm_kit.registry.model_profiles); the gpt-5.6 ids are listed there as
-        # an older generation.
+        # The codex entries name a model FAMILY, never a model id: each resolves
+        # to the newest listed member of its family in the active Codex CLI's
+        # model catalogue when it is selected for dispatch
+        # (llm_kit.dispatch.model_resolution), so a new release of the family
+        # is used with no library release. A user layer may pin an exact id
+        # with `model:`, which replaces the shipped `model_family`.
         "sol": {
-            "harness": "codex", "model": "gpt-6.2-sol", "effort": "high",
+            "harness": "codex", "model_family": "sol", "effort": "high",
             "tier": 3, "family": "openai",
         },
         "luna": {
-            "harness": "codex", "model": "gpt-6-luna", "effort": "high",
+            "harness": "codex", "model_family": "luna", "effort": "high",
             "tier": 2, "family": "openai",
         },
-        # Astra (gpt-6.3-astra) is OpenAI's frontier tier, a peer of fable, so
-        # tier 4. A ChatGPT-plan account cannot call it (the Codex CLI answers
-        # 400 invalid_request_error), and reachability.check_harness tests only
-        # that the codex CLI exists, so routing does not skip it on such an
-        # account.
+        # Astra is OpenAI's frontier tier, a peer of fable, so tier 4. A
+        # ChatGPT-plan account cannot call it (the Codex CLI answers 400
+        # invalid_request_error): the catalogue listing a model does not mean
+        # the account may use it, so that refusal surfaces at dispatch.
         "astra": {
-            "harness": "codex", "model": "gpt-6.3-astra", "effort": "high",
+            "harness": "codex", "model_family": "astra", "effort": "high",
             "tier": 4, "family": "openai",
         },
         # OpenRouter models as ENTRIES. A declaration names registry ids, so
@@ -379,7 +381,7 @@ def load_model_config(*, project_root: Optional[str] = None) -> dict:
                 continue
             if layer not in user_level:
                 data = _without_machine_only_keys(data, source=layer)
-            file_cfg = deep_merge(file_cfg, data)
+            file_cfg = deep_merge(_without_replaced_selectors(file_cfg, data), data)
     except ConfigError as e:
         print(
             f"llm-scripting-kit: cannot read layered config ({e}); using the shipped "
@@ -387,7 +389,37 @@ def load_model_config(*, project_root: Optional[str] = None) -> dict:
             file=sys.stderr,
         )
         return base
-    return deep_merge(base, file_cfg)
+    return deep_merge(_without_replaced_selectors(base, file_cfg), file_cfg)
+
+
+#: A harness entry's model selectors: a layer that sets one replaces the other.
+MODEL_SELECTOR_KEYS = ("model", "model_family")
+
+
+def _without_replaced_selectors(lower: dict, upper: dict) -> dict:
+    """``lower`` without the model selector each of ``upper``'s endpoints replaces.
+
+    ``model`` and ``model_family`` are alternatives, so a layer that sets one for
+    an endpoint replaces the other one a lower layer set: a user layer's
+    ``model: gpt-6.1-sol`` pins the shipped ``sol`` entry instead of colliding
+    with its ``model_family``. A layer that sets both keeps both, and the entry
+    is then refused where it is parsed. The input is not modified.
+    """
+    upper_endpoints = upper.get("endpoints") if isinstance(upper, dict) else None
+    lower_endpoints = lower.get("endpoints") if isinstance(lower, dict) else None
+    if not isinstance(upper_endpoints, dict) or not isinstance(lower_endpoints, dict):
+        return lower
+    kept = dict(lower_endpoints)
+    for name, endpoint in upper_endpoints.items():
+        below = kept.get(name)
+        if not isinstance(endpoint, dict) or not isinstance(below, dict):
+            continue
+        set_here = [key for key in MODEL_SELECTOR_KEYS if endpoint.get(key) is not None]
+        if len(set_here) == 1:
+            other = MODEL_SELECTOR_KEYS[1 - MODEL_SELECTOR_KEYS.index(set_here[0])]
+            if other in below:
+                kept[name] = {key: value for key, value in below.items() if key != other}
+    return {**lower, "endpoints": kept}
 
 
 def _without_machine_only_keys(layer_config: dict, *, source: Path) -> dict:
@@ -667,10 +699,18 @@ def _config_model_entry(
     if kind == HARNESS_KIND:
         tier, family = _config_classification(ep_name, ep)
         conserve_spec, conserve_omitted = _config_conserve_fields(ep_name, ep)
+        model, model_family = parse_harness_model(
+            ep,
+            source="layered model config",
+            entry_id=ep_name,
+            harness=_config_required_str(ep_name, ep, kind=kind, key="harness"),
+            error=EndpointResolveError,
+        )
         return EndpointEntry(
             id=ep_name,
             base_url=None,
-            model=_config_required_str(ep_name, ep, kind=kind, key="model"),
+            model=model,
+            model_family=model_family,
             name=_config_optional_str(ep_name, ep, kind=kind, key="name"),
             kind=kind,
             harness=_config_required_str(ep_name, ep, kind=kind, key="harness"),
@@ -865,7 +905,10 @@ def resolve_endpoint(
     entry_kind = _config_entry_kind(ep_name, ep)
     if entry_kind == HARNESS_KIND:
         harness = _config_required_str(ep_name, ep, kind=entry_kind, key="harness")
-        _config_required_str(ep_name, ep, kind=entry_kind, key="model")
+        parse_harness_model(
+            ep, source="layered model config", entry_id=ep_name, harness=harness,
+            error=EndpointResolveError,
+        )
         raise EndpointResolveError(harness_entry_message(ep_name, harness))
 
     is_default = ep_name == DEFAULT_ENDPOINT_NAME

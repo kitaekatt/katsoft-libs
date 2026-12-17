@@ -22,6 +22,7 @@ from typing import Any, Optional
 
 import pytest
 
+import codex_catalog_fixture as fx
 from llm_kit import _runtime
 from llm_kit.adapters import claude_command
 from llm_kit.adapters.backends import ClaudeCliBackend
@@ -319,7 +320,7 @@ def test_a_codex_review_lane_uses_read_only_without_a_network_flag(review_lane, 
         Path(argv[argv.index("-o") + 1]).write_text("[]", encoding="utf-8")
         return "", "", 0
 
-    backend = CodexCliBackend(argv_prefix=("codex",), runner=runner)
+    backend = CodexCliBackend(argv_prefix=("codex",), runner=runner, catalog=fx.snapshot())
     selection = BackendSelection(
         endpoint="codex-ep", kind="harness", backend=backend, model="gpt-6-luna",
         capabilities=CODEX_CAPABILITIES,
