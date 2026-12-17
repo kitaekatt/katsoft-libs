@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
@@ -423,6 +423,8 @@ class ResolvedModel:
     ``efforts`` is the model's menu from ``snapshot`` (None when the harness has
     no catalogue, such as claude; that harness keeps its own validator).
     ``effort`` is the validated effective effort, or None when none was given.
+    ``override`` is True when the model is an exact id the caller named in place
+    of the entry's own selector (see :meth:`check_selector`).
     """
 
     entry_id: str
@@ -433,6 +435,37 @@ class ResolvedModel:
     default_effort: Optional[str] = None
     effort: Optional[str] = None
     snapshot: Optional[CatalogSnapshot] = field(default=None, compare=False, repr=False)
+    override: bool = False
+
+    def check_selector(self, *, entry_id: str, harness: Optional[str],
+                       model: Optional[str], model_family: Optional[str]) -> None:
+        """Raise ``ValueError`` unless this is a resolution of that entry's own selector.
+
+        The entry id, harness and selector must match: a family entry's
+        resolution names the same family, an exact entry's the same id. A
+        resolution with ``override`` (an exact id the caller named) matches any
+        selector of the same entry and harness. A same-id resolution made from
+        another registry layer (another family, pin or harness) is refused.
+        """
+        if self.entry_id != entry_id:
+            raise ValueError(f"the resolution is another entry's ({self.entry_id!r}, not {entry_id!r})")
+        if (harness or "").lower() != self.harness:
+            raise ValueError(
+                f"the resolution of {entry_id!r} is for another harness ({self.harness!r}, not {harness!r})"
+            )
+        if self.override:
+            return
+        if model_family is not None:
+            if self.model_family != model_family:
+                raise ValueError(
+                    f"the resolution of {entry_id!r} names another selector "
+                    f"({self.model_family or self.model!r}, not family {model_family!r})"
+                )
+        elif self.model_family is not None or self.model != model:
+            raise ValueError(
+                f"the resolution of {entry_id!r} names another selector "
+                f"({self.model_family or self.model!r}, not model {model!r})"
+            )
 
     def check_effort(self, effort: Optional[str], *, subject: Optional[str] = None) -> Optional[str]:
         """Return ``effort`` when this model's menu accepts it (None passes).
@@ -503,16 +536,7 @@ def resolve_in_snapshot(
     checked = resolved.check_effort(effort)
     if checked is None:
         return resolved
-    return ResolvedModel(
-        entry_id=resolved.entry_id,
-        harness=resolved.harness,
-        model=resolved.model,
-        model_family=resolved.model_family,
-        efforts=resolved.efforts,
-        default_effort=resolved.default_effort,
-        effort=checked,
-        snapshot=snapshot,
-    )
+    return replace(resolved, effort=checked)
 
 
 def unresolved_family(entry_id: str, model_family: str) -> ModelResolutionError:

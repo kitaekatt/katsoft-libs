@@ -219,6 +219,7 @@ def _request_from_protocol(
         model=request.model,
         cheap=request.cheap,
         project_root=args.project_root,
+        cwd=request.options.cwd,
     )
     # The two values the CLI owns rather than the caller: log_prefix is a
     # diagnostic tag (the parser refuses it outright), and an unset effort falls

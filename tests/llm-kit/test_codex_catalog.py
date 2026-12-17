@@ -182,3 +182,12 @@ def test_a_timed_out_catalogue_command_is_a_typed_resolution_failure(tmp_path):
     with pytest.raises(ModelResolutionError, match="timed out") as caught:
         _read(tmp_path, hangs)
     assert caught.value.reason == "catalog-unreadable"
+
+
+def test_a_cache_that_is_not_utf8_is_a_typed_resolution_failure(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / cc.CACHE_FILENAME).write_bytes(b'{"models": "\xff\xfe"}')
+    with pytest.raises(ModelResolutionError, match="UTF-8") as caught:
+        _read(tmp_path, fx.FakeCodex())
+    assert caught.value.reason == "catalog-unreadable"

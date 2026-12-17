@@ -19,6 +19,7 @@ opencode entries need no catalogue: they resolve to their declared model with
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Union
 
@@ -79,11 +80,11 @@ def resolve_model(
         selected = model or found.model
         if not selected:
             raise EndpointResolveError(f"entry '{found.id}' has no model")
-        return ResolvedModel(entry_id=found.id, harness=harness, model=selected)
+        return ResolvedModel(entry_id=found.id, harness=harness, model=selected, override=model is not None)
     where = Path(cwd) if cwd is not None else Path.cwd()
     snapshot = (reader or codex_catalog.read_codex_catalog)(where, env=env)
     if model is not None:
-        return resolve_in_snapshot(snapshot, entry_id=found.id, model=model)
+        return replace(resolve_in_snapshot(snapshot, entry_id=found.id, model=model), override=True)
     if found.model_family is not None:
         return resolve_in_snapshot(snapshot, entry_id=found.id, model_family=found.model_family)
     return resolve_in_snapshot(snapshot, entry_id=found.id, model=found.model)
@@ -114,16 +115,7 @@ def resolve_entry(
     )
     effective = effort if effort is not None else found.effort
     checked = resolved.check_effort(effective, subject=f"entry {found.id!r}")
-    return ResolvedModel(
-        entry_id=resolved.entry_id,
-        harness=resolved.harness,
-        model=resolved.model,
-        model_family=resolved.model_family,
-        efforts=resolved.efforts,
-        default_effort=resolved.default_effort,
-        effort=checked,
-        snapshot=resolved.snapshot,
-    )
+    return replace(resolved, effort=checked)
 
 
 __all__ = ["CatalogReader", "ModelResolutionError", "ResolvedModel", "resolve_entry", "resolve_model"]

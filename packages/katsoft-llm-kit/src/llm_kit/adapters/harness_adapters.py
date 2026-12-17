@@ -274,12 +274,14 @@ class CodexAdapter(HarnessAdapter):
             _absolute_path(output_file, "output_file")
         if resolved is None:
             resolved = self._resolve(entry, cwd)
-        elif resolved.entry_id != entry.id:
-            raise HarnessAdapterError(
-                f"{self.name}: the resolution passed is entry {resolved.entry_id!r}'s "
-                f"({resolved.model}), not entry {entry.id!r}'s; resolve this entry"
-            )
         else:
+            try:
+                resolved.check_selector(
+                    entry_id=entry.id, harness=entry.harness, model=entry.model,
+                    model_family=getattr(entry, "model_family", None),
+                )
+            except ValueError as exc:
+                raise HarnessAdapterError(f"{self.name}: {exc}; resolve this entry") from exc
             read_in = getattr(resolved.snapshot, "cwd", None)
             if read_in is not None and Path(read_in).resolve() != Path(os.fspath(cwd)).resolve():
                 raise HarnessAdapterError(

@@ -58,6 +58,10 @@ def _read_cache(path: Path) -> Optional[dict]:
         raise ModelResolutionError(
             REASON_CATALOG_UNREADABLE, f"the Codex catalogue cache {path} cannot be read: {exc}"
         ) from exc
+    except UnicodeDecodeError as exc:
+        raise ModelResolutionError(
+            REASON_CATALOG_UNREADABLE, f"the Codex catalogue cache {path} is not UTF-8: {exc}"
+        ) from exc
     try:
         document = json.loads(text)
     except ValueError as exc:
