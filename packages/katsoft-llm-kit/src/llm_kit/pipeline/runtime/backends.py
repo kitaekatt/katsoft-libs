@@ -1552,7 +1552,7 @@ class DeclarationBackend:
         self._state = route_state
         self._selection = selection if selection is not None else _Selection(route_state)
         self._openrouter = openrouter
-        self._built: Dict[str, Any] = {}
+        self._built: Dict[Any, "tuple[Any, Any]"] = {}
         self._lock = threading.Lock()
         self._raised = threading.local()
         self.entry, self.backend, self._start_resolved = self._start()
@@ -1572,14 +1572,21 @@ class DeclarationBackend:
         return ranked if ranked is not None else self._selection.resolution(entry)
 
     def _backend_for(self, entry: Any, resolved: Any) -> Any:
-        """The backend that runs ``entry`` on ``resolved`` (built once per resolution)."""
+        """The backend that runs ``entry`` on ``resolved`` (built once per resolution).
+
+        The cache entry holds the resolution it was built for and is served only
+        for that same object, so a reused ``id`` of a collected resolution can
+        never hand a new resolution a backend bound to an older snapshot.
+        """
         if entry.id == "openrouter" and self._openrouter is not None:
             return self._openrouter
         key = (entry.id, id(resolved) if resolved is not None else None)
         with self._lock:
-            built = self._built.get(key)
-            if built is None:
-                built = self._built[key] = _backend_for_entry(entry, resolved)
+            cached = self._built.get(key)
+            if cached is not None and cached[0] is resolved:
+                return cached[1]
+            built = _backend_for_entry(entry, resolved)
+            self._built[key] = (resolved, built)
             return built
 
     def _start(self) -> "tuple[Any, Any, Any]":

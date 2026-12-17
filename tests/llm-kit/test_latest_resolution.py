@@ -570,3 +570,22 @@ def test_concurrent_fall_throughs_each_dispatch_their_own_re_ranked_model(monkey
         pipeline_backends.reset_declared_entry_cache()
     assert errors == []
     assert sent == {"A": "gpt-6-luna", "B": "gpt-6.5-luna"}
+
+
+def test_a_new_resolution_is_never_served_a_backend_built_for_an_older_one(monkeypatch):
+    """A collected resolution's id can be reused; simulate that by giving every resolution one id."""
+    _declared_order(monkeypatch)
+    fx.stub_catalog(monkeypatch)
+    pipeline_backends.reset_declared_entry_cache()
+    try:
+        backend = pipeline_backends.route(models=["sol", "luna"])
+        luna = backend._state.reselector.select(skip=["sol"])
+        monkeypatch.setattr(pipeline_backends, "id", lambda obj: 1, raising=False)
+        older = pipeline_backends._ranked_resolution(luna)
+        first = backend._backend_for(luna, older)
+        newer = dataclasses.replace(older, snapshot=dataclasses.replace(older.snapshot))
+        second = backend._backend_for(luna, newer)
+    finally:
+        pipeline_backends.reset_declared_entry_cache()
+    assert first.catalog is older.snapshot
+    assert second.catalog is newer.snapshot
