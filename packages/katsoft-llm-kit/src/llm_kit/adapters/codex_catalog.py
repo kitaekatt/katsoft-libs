@@ -19,12 +19,14 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence
 
 from llm_kit.adapters import codex_command
 from llm_kit.adapters.claude_runner import run_cli_streaming
+from llm_kit.completion.halt import AgentTimeoutError
 from llm_kit.registry.model_family import (
     DEFAULT_MAX_AGE,
     REASON_CATALOG_UNREADABLE,
@@ -52,6 +54,10 @@ def _read_cache(path: Path) -> Optional[dict]:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
+    except OSError as exc:  # permission, a directory in its place, an I/O error
+        raise ModelResolutionError(
+            REASON_CATALOG_UNREADABLE, f"the Codex catalogue cache {path} cannot be read: {exc}"
+        ) from exc
     try:
         document = json.loads(text)
     except ValueError as exc:
@@ -95,11 +101,15 @@ def read_codex_catalog(
     """
     prefix = argv_prefix
     if prefix is None:
-        prefix = codex_command.resolve_codex_cli()
+        try:
+            prefix = codex_command.resolve_codex_cli(env)
+            name = codex_command.configured_codex_executable(env)
+        except codex_command.CodexExecutableError as exc:
+            raise ModelResolutionError(REASON_HARNESS_UNAVAILABLE, str(exc)) from exc
         if prefix is None:
             raise ModelResolutionError(
                 REASON_HARNESS_UNAVAILABLE,
-                f"`{codex_command.configured_codex_executable()}` is not on PATH, so the Codex "
+                f"`{name}` is not on PATH, so the Codex "
                 "model catalogue cannot be read; install the Codex CLI or set "
                 f"{codex_command.CODEX_EXECUTABLE_ENV} to its absolute path",
             )
@@ -110,10 +120,15 @@ def read_codex_catalog(
     before = _identity(_read_cache(cache_path))
 
     def run(*args: str) -> str:
-        stdout, stderr, returncode = runner(
-            [*prefix, *args], "", cwd, log_prefix=log_prefix, timeout_s=timeout_s,
-            label=f"codex {' '.join(args)}", hard_stop_markers=(), env=child_env,
-        )
+        try:
+            stdout, stderr, returncode = runner(
+                [*prefix, *args], "", cwd, log_prefix=log_prefix, timeout_s=timeout_s,
+                label=f"codex {' '.join(args)}", hard_stop_markers=(), env=child_env,
+            )
+        except (AgentTimeoutError, OSError) as exc:  # a hung or unlaunchable CLI
+            raise ModelResolutionError(
+                REASON_CATALOG_UNREADABLE, f"`codex {' '.join(args)}` did not complete: {exc}"
+            ) from exc
         if returncode != 0:
             raise ModelResolutionError(
                 REASON_CATALOG_UNREADABLE,
@@ -130,7 +145,7 @@ def read_codex_catalog(
             REASON_CATALOG_UNREADABLE, f"`codex debug models` printed no JSON catalogue: {exc}"
         ) from exc
     cache = _read_cache(cache_path)
-    return accept_snapshot(
+    snapshot = accept_snapshot(
         printed,
         cache,
         cli_version=version,
@@ -139,6 +154,7 @@ def read_codex_catalog(
         identity_before=before,
         max_age=max_age,
     )
+    return replace(snapshot, cwd=Path(cwd))
 
 
 __all__ = ["CACHE_FILENAME", "CATALOG_TIMEOUT_S", "codex_home", "read_codex_catalog"]

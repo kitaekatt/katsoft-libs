@@ -39,7 +39,7 @@ def test_codex_home_defaults_to_dot_codex(monkeypatch, tmp_path):
 
 
 def test_the_configured_executable_is_used(monkeypatch, tmp_path):
-    monkeypatch.setattr(codex_command, "resolve_codex_cli", lambda: ("/opt/codex",))
+    monkeypatch.setattr(codex_command, "resolve_codex_cli", lambda env=None: ("/opt/codex",))
     fx.write_cache(tmp_path / "home", fx.cache())
     fake = fx.FakeCodex()
     cc.read_codex_catalog(tmp_path, runner=fake, env={"CODEX_HOME": str(tmp_path / "home")}, now=fx.NOW)
@@ -47,7 +47,7 @@ def test_the_configured_executable_is_used(monkeypatch, tmp_path):
 
 
 def test_a_missing_cli_is_harness_unavailable(monkeypatch, tmp_path):
-    monkeypatch.setattr(codex_command, "resolve_codex_cli", lambda: None)
+    monkeypatch.setattr(codex_command, "resolve_codex_cli", lambda env=None: None)
     with pytest.raises(ModelResolutionError, match="LLM_KIT_CODEX_EXECUTABLE") as caught:
         cc.read_codex_catalog(tmp_path, runner=fx.FakeCodex(), env={}, now=fx.NOW)
     assert caught.value.reason == "harness-unavailable"
@@ -116,3 +116,69 @@ def test_the_schema_admits_what_the_reader_accepts_and_refuses_a_record_without_
     assert validate(schema, bad)
     with pytest.raises(ModelResolutionError, match="no slug"):
         parse_catalog(bad)
+
+
+def test_an_identity_only_race_during_the_read_is_refused(tmp_path):
+    home = tmp_path / "home"
+    fx.write_cache(home, fx.cache())
+
+    def other_account_same_records(_index):
+        fx.write_cache(home, fx.cache(identity="id-b"))
+
+    with pytest.raises(ModelResolutionError, match="another Codex account") as caught:
+        _read(tmp_path, fx.FakeCodex(on_models=other_account_same_records))
+    assert caught.value.reason == "catalog-unverified"
+
+
+def test_the_snapshot_records_the_directory_it_was_read_in(tmp_path):
+    fx.write_cache(tmp_path / "home", fx.cache())
+    assert _read(tmp_path, fx.FakeCodex()).cwd == tmp_path / "work"
+
+
+def test_an_explicit_env_governs_the_executable(monkeypatch, tmp_path):
+    """The child env decides which codex runs, exactly as it decides CODEX_HOME."""
+    import sys
+
+    monkeypatch.delenv(codex_command.CODEX_EXECUTABLE_ENV, raising=False)
+    home = tmp_path / "home"
+    fx.write_cache(home, fx.cache())
+    runner = fx.FakeCodex()
+    env = {"CODEX_HOME": str(home), codex_command.CODEX_EXECUTABLE_ENV: sys.executable,
+           "PATH": str(tmp_path)}
+    cc.read_codex_catalog(tmp_path, runner=runner, env=env, now=fx.NOW)
+    assert Path(runner.calls[0]["argv"][0]) == Path(sys.executable)
+    # an env whose PATH has no codex and names none: unavailable, whatever this process's PATH holds
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(ModelResolutionError) as caught:
+        cc.read_codex_catalog(tmp_path, runner=fx.FakeCodex(), env={"CODEX_HOME": str(home), "PATH": str(empty)},
+                              now=fx.NOW)
+    assert caught.value.reason == "harness-unavailable"
+
+
+def test_a_misconfigured_executable_is_a_typed_resolution_failure(tmp_path):
+    env = {"CODEX_HOME": str(tmp_path / "home"), codex_command.CODEX_EXECUTABLE_ENV: "relative/codex"}
+    with pytest.raises(ModelResolutionError, match="relative path") as caught:
+        cc.read_codex_catalog(tmp_path, runner=fx.FakeCodex(), env=env, now=fx.NOW)
+    assert caught.value.reason == "harness-unavailable"
+
+
+def test_an_unreadable_cache_is_a_typed_resolution_failure(tmp_path):
+    home = tmp_path / "home"
+    (home / cc.CACHE_FILENAME).mkdir(parents=True)  # a directory where the cache file belongs
+    with pytest.raises(ModelResolutionError) as caught:
+        _read(tmp_path, fx.FakeCodex())
+    assert caught.value.reason == "catalog-unreadable"
+
+
+def test_a_timed_out_catalogue_command_is_a_typed_resolution_failure(tmp_path):
+    from llm_kit.completion.halt import AgentTimeoutError
+
+    fx.write_cache(tmp_path / "home", fx.cache())
+
+    def hangs(argv, request, cwd, **kwargs):
+        raise AgentTimeoutError("codex debug models timed out", cmd=argv, elapsed_s=60.0, stdout="", stderr="")
+
+    with pytest.raises(ModelResolutionError, match="timed out") as caught:
+        _read(tmp_path, hangs)
+    assert caught.value.reason == "catalog-unreadable"

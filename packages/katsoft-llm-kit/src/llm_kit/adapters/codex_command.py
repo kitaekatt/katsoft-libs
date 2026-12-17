@@ -33,7 +33,7 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass
-from typing import Iterable, Optional, Sequence, Tuple, Union
+from typing import Iterable, Mapping, Optional, Sequence, Tuple, Union
 
 from llm_kit.adapters._cmd_shell import check_cmd_argv
 
@@ -114,8 +114,10 @@ class CodexExecutableError(RuntimeError):
     """
 
 
-def configured_codex_executable() -> str:
+def configured_codex_executable(env: Optional[Mapping[str, str]] = None) -> str:
     """The Codex executable to resolve: the variable's value, else ``codex``.
+
+    ``env`` is the environment the CLI will run with (default: this process's).
 
     Raises :class:`CodexExecutableError` when ``LLM_KIT_CODEX_EXECUTABLE`` is
     set but empty, or holds a relative path (a name with a directory part that
@@ -123,7 +125,7 @@ def configured_codex_executable() -> str:
     task root, so a relative path would resolve against a different directory
     than the one the user typed it in. A bare command name stays valid.
     """
-    raw = os.environ.get(CODEX_EXECUTABLE_ENV)
+    raw = (os.environ if env is None else env).get(CODEX_EXECUTABLE_ENV)
     if raw is None:
         return CODEX_EXECUTABLE
     value = raw.strip()
@@ -143,8 +145,11 @@ def configured_codex_executable() -> str:
     return value
 
 
-def resolve_codex_cli() -> Optional[Tuple[str, ...]]:
+def resolve_codex_cli(env: Optional[Mapping[str, str]] = None) -> Optional[Tuple[str, ...]]:
     """Resolve the configured Codex launcher to an argv prefix.
+
+    ``env`` is the environment the CLI will run with (default: this
+    process's): its ``LLM_KIT_CODEX_EXECUTABLE`` and its ``PATH`` decide.
 
     With ``LLM_KIT_CODEX_EXECUTABLE`` unset this is ``resolve_cli("codex")``:
     None when ``codex`` is not on PATH. With it set, an unresolvable value
@@ -152,9 +157,10 @@ def resolve_codex_cli() -> Optional[Tuple[str, ...]]:
     returning None, so a misconfiguration cannot read as "Codex is not
     installed".
     """
-    name = configured_codex_executable()
-    prefix = resolve_cli(name)
-    if prefix is None and CODEX_EXECUTABLE_ENV in os.environ:
+    source = os.environ if env is None else env
+    name = configured_codex_executable(env)
+    prefix = resolve_cli(name) if env is None else resolve_cli(name, path=env.get("PATH", ""))
+    if prefix is None and CODEX_EXECUTABLE_ENV in source:
         raise CodexExecutableError(
             "%s=%r is not an executable file and not a command on PATH"
             % (CODEX_EXECUTABLE_ENV, name)

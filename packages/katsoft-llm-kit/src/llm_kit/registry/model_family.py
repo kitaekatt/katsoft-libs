@@ -254,6 +254,10 @@ class CatalogSnapshot:
     codex_home: Path
     identity: Optional[str] = None
     harness: str = FAMILY_HARNESS
+    #: The directory the catalogue was read in. Codex reads project config from
+    #: its working directory, so a snapshot holds for dispatches in that
+    #: directory only (None: not recorded).
+    cwd: Optional[Path] = None
 
     def get(self, slug: str) -> Optional[CatalogModel]:
         """The model with ``slug``, or None."""
@@ -314,9 +318,11 @@ def accept_snapshot(
     * the cache was written by the running CLI version (else ``catalog-stale``);
     * its ``fetched_at`` is not in the future (else ``catalog-unverified``) and is
       no older than ``max_age`` (else ``catalog-stale``);
+    * the cache identity did not change during the read (else
+      ``catalog-unverified``: another Codex account rewrote the cache, even when
+      its records happen to match);
     * the printed and cached models are the same normalized records in the same
-      order (else ``catalog-unverified``; when the cache identity changed during
-      the read, another Codex account rewrote the cache and the message says so).
+      order (else ``catalog-unverified``).
 
     Raises :class:`ModelResolutionError`; returns the snapshot otherwise.
     """
@@ -356,20 +362,17 @@ def accept_snapshot(
         )
     identity = cache.get("identity")
     identity = identity if isinstance(identity, str) else None
-    if models != cached_models:
-        if identity_before is not None and identity != identity_before:
-            detail = (
-                "another Codex account rewrote the catalogue cache while it was being "
-                "read; retry"
-            )
-        else:
-            detail = (
-                "the printed catalogue is not the fetched one (Codex printed its bundled "
-                f"catalogue); {_LOGIN_REMEDY}"
-            )
+    if identity_before is not None and identity != identity_before:
         raise ModelResolutionError(
             REASON_CATALOG_UNVERIFIED,
-            f"the Codex model catalogue could not be verified: {detail}",
+            "the Codex model catalogue could not be verified: another Codex account "
+            "rewrote the catalogue cache while it was being read; retry",
+        )
+    if models != cached_models:
+        raise ModelResolutionError(
+            REASON_CATALOG_UNVERIFIED,
+            "the Codex model catalogue could not be verified: the printed catalogue is "
+            f"not the fetched one (Codex printed its bundled catalogue); {_LOGIN_REMEDY}",
         )
     return CatalogSnapshot(
         models=models,

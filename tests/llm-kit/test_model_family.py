@@ -178,3 +178,11 @@ def test_an_exact_id_is_honoured_even_when_hidden_and_refused_when_unlisted():
     with pytest.raises(mf.ModelResolutionError) as caught:
         mf.resolve_in_snapshot(snap, entry_id="sol", model="gpt-9-sol")
     assert caught.value.reason == "model-unlisted"
+
+
+def test_an_identity_change_with_identical_records_is_refused():
+    """Another account rewrote the cache with the same records: still not this account's verified catalogue."""
+    with pytest.raises(mf.ModelResolutionError, match="another Codex account") as caught:
+        mf.accept_snapshot(fx.printed(), fx.cache(identity="id-b"), cli_version=fx.CLI_VERSION,
+                           now=fx.NOW, codex_home=HOME, identity_before="id-a")
+    assert caught.value.reason == "catalog-unverified"
