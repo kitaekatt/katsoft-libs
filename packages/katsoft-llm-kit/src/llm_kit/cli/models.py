@@ -542,11 +542,15 @@ def _cmd_resolve(
         selection = create_backend(
             state.id if state is not None else None, model=model, cheap=cheap, project_root=project_root
         )
+    resolved = getattr(selection, "resolved", None)
+    if resolved is not None:
+        # The default effort a call would send must be on the resolved model's
+        # menu before it is reported as deliverable (raises effort-unsupported).
+        resolved.check_effort(selection.effort, subject=f"entry {selection.endpoint!r}")
     delivered, delivery = _effort_report(selection, project_root)
     result = {"endpoint": selection.endpoint, "kind": selection.kind, "backend": selection.backend.name,
               "model": selection.model, "effort": delivered,
               "declared_effort": selection.effort, "effort_delivery": delivery}
-    resolved = getattr(selection, "resolved", None)
     if resolved is not None and resolved.snapshot is not None:
         # The model's catalogue menu and where the catalogue came from.
         result.update(model_family=resolved.model_family, efforts=list(resolved.efforts or ()),

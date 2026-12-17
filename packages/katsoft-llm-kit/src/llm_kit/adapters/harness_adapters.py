@@ -256,11 +256,13 @@ class CodexAdapter(HarnessAdapter):
         express the flag would render a command missing it.
 
         The model and its effort menu come from ``resolved`` (a selection's
-        resolution of ``entry``); without it the entry is resolved here against
-        one Codex catalogue snapshot read in ``cwd`` (a ``model_family`` entry
-        takes its newest listed member). The effective effort (``effort``, else
-        the entry's default) must be on that model's menu. A command built
-        without reading the catalogue uses
+        resolution of ``entry``; a resolution of another entry, or one read in
+        another directory than ``cwd``, is refused); without it the entry is
+        resolved here against one Codex catalogue snapshot read in ``cwd`` (a
+        ``model_family`` entry takes its newest listed member). The effective
+        effort (``effort``, else the resolution's validated effort, else the
+        entry's default) must be on that model's menu. A command built without
+        reading the catalogue uses
         :func:`llm_kit.adapters.codex_command.build_codex_exec_argv` directly.
         """
         self._check_entry(entry)
@@ -272,7 +274,24 @@ class CodexAdapter(HarnessAdapter):
             _absolute_path(output_file, "output_file")
         if resolved is None:
             resolved = self._resolve(entry, cwd)
-        effective_effort = effort if effort is not None else entry.effort
+        elif resolved.entry_id != entry.id:
+            raise HarnessAdapterError(
+                f"{self.name}: the resolution passed is entry {resolved.entry_id!r}'s "
+                f"({resolved.model}), not entry {entry.id!r}'s; resolve this entry"
+            )
+        else:
+            read_in = getattr(resolved.snapshot, "cwd", None)
+            if read_in is not None and Path(read_in).resolve() != Path(os.fspath(cwd)).resolve():
+                raise HarnessAdapterError(
+                    f"{self.name}: entry {entry.id!r} was resolved against the Codex catalogue "
+                    f"read in {read_in}, but this command runs in {cwd}; resolve it there"
+                )
+        if effort is not None:
+            effective_effort = effort
+        elif resolved.effort is not None:
+            effective_effort = resolved.effort
+        else:
+            effective_effort = entry.effort
         if effective_effort is not None and (not isinstance(effective_effort, str) or not effective_effort):
             raise HarnessAdapterError(
                 f"{self.name} effort must be a non-empty string (got {effective_effort!r})"

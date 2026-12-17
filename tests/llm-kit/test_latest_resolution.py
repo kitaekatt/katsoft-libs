@@ -203,3 +203,39 @@ def test_a_codex_session_id_finds_its_family_seat_without_a_catalogue(monkeypatc
     record = seats._self_record(self_entry)  # noqa: SLF001
     assert record.to_json()["model_family"] == "sol" and record.model is None
     assert reads == []
+
+
+# --- the effective effort is validated where it is reported and honoured where it is sent --
+
+
+def _registry(monkeypatch, tmp_path, body):
+    registry = tmp_path / "registry.yaml"
+    registry.write_text("models:\n" + body, encoding="utf-8")
+    monkeypatch.setenv("MODEL_ENDPOINTS_REGISTRY", str(registry))
+
+
+def test_models_resolve_refuses_a_default_effort_the_resolved_model_lacks(monkeypatch, tmp_path, capsys):
+    from llm_kit.cli import models as cli_models
+
+    _registry(monkeypatch, tmp_path, "  l: {harness: codex, model_family: luna, effort: ultra}\n")
+    fx.stub_catalog(monkeypatch)
+    with pytest.raises(ModelResolutionError) as caught:
+        cli_models._cmd_resolve(["l"], None, False, None)
+    assert caught.value.reason == "effort-unsupported" and "gpt-6-luna" in str(caught.value)
+    assert capsys.readouterr().out == ""  # nothing reported as deliverable
+
+
+def test_build_argv_sends_the_resolved_effort_and_refuses_another_entrys_resolution(tmp_path):
+    from llm_kit.adapters.harness_adapters import CodexAdapter
+    from llm_kit.registry.effort import HarnessAdapterError
+
+    adapter = CodexAdapter(argv_prefix=("codex",))
+    reader = lambda cwd, env=None: fx.snapshot()  # noqa: E731
+    luna = _luna("ultra")  # a default the newest luna does not list
+    resolved = resolve_entry(luna, effort="max", reader=reader)  # the validated override
+    argv = adapter.build_argv(luna, tmp_path, prompt="p", resolved=resolved)
+    assert "model_reasoning_effort=max" in argv and _model_of(argv) == "gpt-6-luna"
+    sol = EndpointEntry(id="s", base_url=None, model=None, kind=HARNESS_KIND, harness="codex",
+                        model_family="sol")
+    with pytest.raises(HarnessAdapterError, match="entry 'l'"):
+        adapter.build_argv(sol, tmp_path, prompt="p", resolved=resolved)
