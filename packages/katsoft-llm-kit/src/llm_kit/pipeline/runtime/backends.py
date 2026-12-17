@@ -1255,12 +1255,11 @@ def declared_backend_and_model(
     it the declaration is ranked and resolved now, in ``cwd`` (default: the
     current directory): a selection of its own.
     """
-    bound = _bound_selection(backend) if backend is not None else None
+    bound = _bound_model(backend) if backend is not None else None
     if bound is None:
         state = _resolve_declared_route(models=list(names), project_root=project_root, cwd=cwd)
-        bound = (_Selection(state), state.entry)
-    selection, entry = bound
-    model = selection.model(entry)
+        bound = (state.entry, _Selection(state).model(state.entry))
+    entry, model = bound
     return entry.drive, (model or entry.id)
 
 
@@ -1321,8 +1320,8 @@ class _Selection:
     A Codex entry is resolved at most once per selection, against one catalogue
     snapshot read in the route's ``cwd``, so the model a call is sent and the
     catalogue its backend checks it against agree. A fall-through re-ranking
-    resolves an entry again; :meth:`adopt` makes that resolution the one the
-    call dispatches. Thread-safe.
+    resolves an entry again; that resolution stays with the call that made it
+    (:func:`_ranked_resolution`) and never replaces one here. Thread-safe.
     """
 
     def __init__(self, route_state: _DeclaredRoute) -> None:
@@ -1341,13 +1340,6 @@ class _Selection:
                     entry.id, project_root=self.route.project_root, cwd=self.route.cwd
                 )
             return found
-
-    def adopt(self, entry: Any) -> None:
-        """Take the resolution a re-ranking made for ``entry`` (an ``EntryState``), when it made one."""
-        resolved = getattr(getattr(entry, "selection", None), "resolved", None)
-        if resolved is not None and resolved.snapshot is not None and _is_codex(entry):
-            with self._lock:
-                self._resolved[entry.id] = resolved
 
     def model(self, entry: Any) -> Optional[str]:
         """The concrete model ``entry`` runs in this selection; a Codex entry's comes from its resolution."""
@@ -1378,12 +1370,25 @@ def _bind(backend: Any, selection: _Selection, entry: Any) -> None:
         weakref.finalize(backend, _unbind, key)
 
 
-def _bound_selection(backend: Any) -> "Optional[tuple[_Selection, Any]]":
-    """``(selection, starting entry)`` of a backend :func:`route` returned, else None."""
+def _ranked_resolution(entry: Any) -> Any:
+    """The resolution a ranking made for ``entry`` (an ``EntryState``), else None."""
+    resolved = getattr(getattr(entry, "selection", None), "resolved", None)
+    if resolved is not None and resolved.snapshot is not None and _is_codex(entry):
+        return resolved
+    return None
+
+
+def _bound_model(backend: Any) -> "Optional[tuple[Any, Optional[str]]]":
+    """``(starting entry, its model)`` of a backend :func:`route` returned, else None."""
     if isinstance(backend, DeclarationBackend):
-        return backend._selection, backend.entry
+        resolved = backend._start_resolved
+        return backend.entry, (resolved.model if resolved is not None else backend.entry.model)
     with _bindings_lock:
-        return _bindings.get(id(backend))
+        bound = _bindings.get(id(backend))
+    if bound is None:
+        return None
+    selection, entry = bound
+    return entry, selection.model(entry)
 
 
 def _fresh_resolutions(ranking: Any) -> Dict[str, Any]:
@@ -1550,18 +1555,26 @@ class DeclarationBackend:
         self._built: Dict[str, Any] = {}
         self._lock = threading.Lock()
         self._raised = threading.local()
-        self.entry, self.backend = self._start()
+        self.entry, self.backend, self._start_resolved = self._start()
         self.name = getattr(self.backend, "name", "declaration")
 
     def __getattr__(self, attr: str) -> Any:
-        if attr in ("backend", "_state", "_selection", "_built", "_lock", "_raised", "_openrouter"):
+        if attr in ("backend", "_state", "_selection", "_start_resolved", "_built", "_lock", "_raised", "_openrouter"):
             raise AttributeError(attr)
         return getattr(self.backend, attr)
 
-    def _backend_for(self, entry: Any) -> Any:
+    def _resolution_for(self, entry: Any) -> Any:
+        """``entry``'s resolution for ONE call: its ranking's own, else the route selection's.
+
+        A local value: a re-ranking made by one call is never seen by another.
+        """
+        ranked = _ranked_resolution(entry)
+        return ranked if ranked is not None else self._selection.resolution(entry)
+
+    def _backend_for(self, entry: Any, resolved: Any) -> Any:
+        """The backend that runs ``entry`` on ``resolved`` (built once per resolution)."""
         if entry.id == "openrouter" and self._openrouter is not None:
             return self._openrouter
-        resolved = self._selection.resolution(entry)
         key = (entry.id, id(resolved) if resolved is not None else None)
         with self._lock:
             built = self._built.get(key)
@@ -1569,20 +1582,20 @@ class DeclarationBackend:
                 built = self._built[key] = _backend_for_entry(entry, resolved)
             return built
 
-    def _start(self) -> "tuple[Any, Any]":
+    def _start(self) -> "tuple[Any, Any, Any]":
         declaration = _declaration_module()
         reselector = self._state.reselector
         entry = self._state.entry
         if entry.id in reselector.unreachable:
             entry = reselector.select()
-            self._selection.adopt(entry)
         while True:
-            backend = self._backend_for(entry)
+            resolved = self._resolution_for(entry)
+            backend = self._backend_for(entry, resolved)
             if not isinstance(backend, ModelEndpointBackend):
-                return entry, backend
+                return entry, backend, resolved
             probe = backend.probe()
             if probe.ok:
-                return entry, backend
+                return entry, backend, resolved
             reselector.record(
                 entry.id, declaration.FALLTHROUGH_UNREACHABLE, f"probe failed: {probe.detail}"
             )
@@ -1592,7 +1605,6 @@ class DeclarationBackend:
                 none_left = True
             else:
                 none_left = False
-                self._selection.adopt(entry)
             if none_left:
                 raise _unavailable(probe)
 
@@ -1610,11 +1622,17 @@ class DeclarationBackend:
 
         def call(entry: Any) -> LLMResponse:
             # A fall-through entry comes from a re-ranking that resolved it
-            # again: the call runs that resolution, not an older one.
-            if entry is not self.entry:
-                self._selection.adopt(entry)
-            backend = self._backend_for(entry)
-            run_model = model if entry.id == routed_id else (self._selection.model(entry) or model)
+            # again: this call's backend and model both come from that one
+            # resolution, held locally, never from state other calls share.
+            if entry is self.entry:
+                resolved = self._start_resolved
+            else:
+                resolved = self._resolution_for(entry)
+            backend = self._backend_for(entry, resolved)
+            if entry.id == routed_id:
+                run_model = model
+            else:
+                run_model = (resolved.model if resolved is not None else entry.model) or model
             sent = opts
             if entry.kind == "transport" and sent.max_retries is None:
                 sent = replace(sent, max_retries=0)
@@ -1813,12 +1831,12 @@ def routed_model(
     """
     if mock is not None:
         return requested_model
-    bound = _bound_selection(backend) if backend is not None else None
+    bound = _bound_model(backend) if backend is not None else None
     if bound is not None:
-        selection, entry = bound
+        entry, bound_model = bound
         if entry.id == "openrouter" and requested_model:
             return requested_model
-        return selection.model(entry) or requested_model
+        return bound_model or requested_model
     _refuse_removed_routing_env(models)
     names = declared_model_names(models)
     if names is None and openrouter is not None:

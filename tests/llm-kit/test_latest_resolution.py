@@ -482,3 +482,91 @@ def test_a_protocol_request_selects_in_its_cwd(monkeypatch, tmp_path):
     payload = {"protocol": 1, "endpoint": "sol", "prompt": "u", "options": {"cwd": str(tmp_path)}}
     _system, _user, selection, _options, _source = completion._request_from_protocol(args, payload)
     assert Path(seen["cwd"]) == tmp_path and selection.resolved.snapshot.cwd == tmp_path
+
+
+def test_concurrent_fall_throughs_each_dispatch_their_own_re_ranked_model(monkeypatch):
+    """Two workers share one DeclarationBackend and both fall through to luna.
+
+    A's re-ranking resolves gpt-6-luna, B's gpt-6.5-luna. B re-ranks first; A
+    starts only then. Where a re-ranking is recorded in state the two calls
+    share (the defect this test pins), B stops right after recording its own
+    until A has recorded A's, then fetches its backend and model. Each call must
+    still dispatch the model of its own re-ranking.
+    """
+    import threading
+
+    from llm_kit.adapters import codex_catalog
+    from llm_kit.dispatch import declaration as declaration_module
+    from llm_kit.pipeline.runtime.platform import BackendOptions as PipelineOptions
+
+    _declared_order(monkeypatch)
+
+    class Busy(RuntimeError):
+        pass
+
+    def read(cwd, **kwargs):
+        models = fx.extra_models("gpt-6.5-luna") if threading.current_thread().name == "B" else None
+        return dataclasses.replace(fx.snapshot(models), cwd=Path(cwd))
+
+    monkeypatch.setattr(codex_catalog, "read_codex_catalog", read)
+    sent: dict = {}
+
+    def runner(argv, request, cwd, **kwargs):
+        model = _model_of([str(a) for a in argv])
+        if model.endswith("-sol"):
+            raise Busy("sol is busy")
+        sent[threading.current_thread().name] = model
+        Path(argv[argv.index("-o") + 1]).write_text("answer", encoding="utf-8")
+        return "", "", 0
+
+    b_reranked, a_reranked = threading.Event(), threading.Event()
+    real = pipeline_backends._backend_for_entry
+    shared_adopt = getattr(pipeline_backends._Selection, "adopt", None)
+    if shared_adopt is not None:
+        def adopt(self, entry):
+            shared_adopt(self, entry)
+            if threading.current_thread().name == "A":
+                a_reranked.set()
+            elif threading.current_thread().name == "B":
+                b_reranked.set()
+                assert a_reranked.wait(10), "A never recorded its re-ranking"
+
+        monkeypatch.setattr(pipeline_backends._Selection, "adopt", adopt)
+
+    def build(entry, *args, **kwargs):
+        backend = real(entry, *args, **kwargs)
+        if entry.id == "luna" and threading.current_thread().name == "B":
+            b_reranked.set()  # B's re-ranking is held locally: A may start
+        if isinstance(backend, pipeline_backends.CodexCliBackend):
+            backend = dataclasses.replace(backend, runner=runner, argv_prefix=("codex",))
+        return backend
+
+    monkeypatch.setattr(pipeline_backends, "_backend_for_entry", build)
+    real_reason = declaration_module.fallthrough_reason
+    monkeypatch.setattr(
+        declaration_module, "fallthrough_reason",
+        lambda exc, **kw: declaration_module.FALLTHROUGH_BUSY if isinstance(exc, Busy) else real_reason(exc, **kw),
+    )
+    pipeline_backends.reset_declared_entry_cache()
+    errors: list = []
+    try:
+        shared = pipeline_backends.route(models=["sol", "luna"])
+        model = pipeline_backends.routed_model("", models=["sol", "luna"], backend=shared)
+
+        def work():
+            try:
+                shared.complete("s", "u", model=model, options=PipelineOptions())
+            except BaseException as exc:  # noqa: BLE001 -- reported by the assertion below
+                errors.append(exc)
+
+        b = threading.Thread(target=work, name="B")
+        b.start()
+        assert b_reranked.wait(10), "B never re-ranked"
+        a = threading.Thread(target=work, name="A")
+        a.start()
+        a.join(20)
+        b.join(20)
+    finally:
+        pipeline_backends.reset_declared_entry_cache()
+    assert errors == []
+    assert sent == {"A": "gpt-6-luna", "B": "gpt-6.5-luna"}
