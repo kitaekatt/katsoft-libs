@@ -2,6 +2,18 @@
 
 Each released version has one entry. The quality bar is in the repository's root `AGENTS.md`, "Quality bar". An entry records which bar lines pass for the pieces that version adds or changes.
 
+## 1.51.2
+
+The shipped `sol` registry entry resolves to `gpt-6.2-sol`, the newest sol model the Codex catalogue (fetched 2026-12-17, Codex CLI 0.178.0) lists. It was `gpt-6.1-sol`. This is an interim move that keeps the 1.x static ids current; it is not a change of model family.
+
+- `gpt-6.2-sol` has a model profile with the same menu as the other Sol ids (low through ultra). `gpt-6.1-sol` stays listed as an older generation.
+- `luna` (`gpt-6-luna`) and `astra` (`gpt-6.3-astra`) are unchanged: each is already the newest of its family.
+- The comment on the shipped sol and luna entries no longer claims a 2026-10-23 measurement; it cites the 2026-12-17 catalogue.
+- Line 1: pass; no public name changes. Line 2: pass; package version is `1.51.2` and this entry records the change.
+- Line 3: pass; `test_model_profiles.py` pins the `gpt-6.2-sol` menu and the shipped sol id.
+- Line 4: pass; the change is a public model id. Line 5: pass; no example changes. Line 6: pass; no file format changes (the `models_endpoints` golden names the new id). Line 7: pass; an existing registry entry is updated. Line 8: pass; no security property changes.
+- The live Claude suite (`docs/reference/package-release.md` step 4) did not run: no file under `adapters/` or a Claude spawn path changed.
+
 ## 1.51.1
 
 The shipped `astra` registry entry resolves to `gpt-6.3-astra`, the model the Codex catalogue (fetched 2026-12-16, Codex CLI 0.178.0) ranks first ("Our most capable and intuitive model."). It was `gpt-6-astra`, which the same catalogue lists as a previous generation.

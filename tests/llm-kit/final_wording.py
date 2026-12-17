@@ -293,7 +293,7 @@ RENAMES: tuple[Rename, ...] = (
     Rename(
         "shipped sol entry names the current Codex catalogue id",
         _LSK + "models.py", "gpt-5.6-sol",
-        _KIT + "registry/models.py", "gpt-6.1-sol",
+        _KIT + "registry/models.py", "gpt-6.2-sol",
     ),
     Rename(
         "shipped luna entry names the current Codex catalogue id",

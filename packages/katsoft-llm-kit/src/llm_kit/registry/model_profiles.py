@@ -160,10 +160,11 @@ def _claude(model: str, efforts: "tuple[str, ...]") -> ModelProfile:
 
 
 PROFILES: "tuple[ModelProfile, ...]" = (
-    # Codex: gpt-6.1-sol, gpt-6-sol, gpt-6.3-astra and the gpt-5.6 workhorses list
+    # Codex: gpt-6.2-sol, gpt-6.1-sol, gpt-6-sol, gpt-6.3-astra and the gpt-5.6 workhorses list
     # ``ultra`` (described by the CLI as maximum reasoning with automatic task
     # delegation); the luna models stop at ``max``.
-    _codex("gpt-6.1-sol", _CODEX_THROUGH_ULTRA),
+    _codex("gpt-6.2-sol", _CODEX_THROUGH_ULTRA),
+    _codex("gpt-6.1-sol", _CODEX_THROUGH_ULTRA, "older generation in the Codex catalogue"),
     _codex("gpt-6-sol", _CODEX_THROUGH_ULTRA),
     _codex(
         "gpt-6.3-astra",

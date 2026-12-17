@@ -836,7 +836,7 @@
           "effort": "high",
           "harness": "codex",
           "kind": "harness",
-          "model": "gpt-6.1-sol",
+          "model": "gpt-6.2-sol",
           "name": null
         },
         "sonnet": {

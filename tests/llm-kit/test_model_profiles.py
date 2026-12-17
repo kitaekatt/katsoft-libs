@@ -46,6 +46,7 @@ def test_every_profile_cites_its_source_and_day():
 @pytest.mark.parametrize(
     "route,model,menu",
     [
+        ("codex", "gpt-6.2-sol", LOW_TO_ULTRA),
         ("codex", "gpt-6.1-sol", LOW_TO_ULTRA),
         ("codex", "gpt-6-sol", LOW_TO_ULTRA),
         ("codex", "gpt-6.3-astra", LOW_TO_ULTRA),
@@ -94,7 +95,7 @@ def test_an_unmeasured_model_has_no_exact_menu():
 
 def test_shipped_codex_defaults_name_measured_current_models():
     endpoints = DEFAULT_MODEL_CONFIG["endpoints"]
-    assert endpoints["sol"]["model"] == "gpt-6.1-sol"
+    assert endpoints["sol"]["model"] == "gpt-6.2-sol"
     assert endpoints["luna"]["model"] == "gpt-6-luna"
     for name, entry in endpoints.items():
         if entry.get("harness") == "codex":
