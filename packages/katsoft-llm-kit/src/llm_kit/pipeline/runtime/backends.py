@@ -647,9 +647,6 @@ class CodexCliBackend(_LazyDelegate):
     #: The Codex catalogue snapshot the delegate validates against (None: it
     #: reads one per call).
     catalog: Optional[Any] = field(default=None, repr=False, compare=False)
-    #: The pipeline selection the model came from (see ``route``), held while
-    #: this backend is in use so ``routed_model`` reports the same model.
-    selection: Optional[Any] = field(default=None, repr=False, compare=False)
     name: str = field(default="codex-cli", init=False)
 
     def _backend(self) -> Any:
@@ -1207,6 +1204,7 @@ def resolve_declaration(
     *,
     project_root: Optional[str] = None,
     requirements: Optional[Dict[str, Any]] = None,
+    cwd: Optional[Any] = None,
 ) -> Any:
     """Resolve an explicit declaration to its first usable registry entry.
 
@@ -1230,13 +1228,17 @@ def resolve_declaration(
     extra: Dict[str, Any] = {"requirements": requirements} if requirements else {}
     ranking = declaration.describe(
         list(names), project_root=project_root, caller=declaration.CALLER_PROCESS,
-        backend_factory=_ranking_factory, **extra,
+        backend_factory=_ranking_factory, cwd=cwd, **extra,
     )
     return ranking.default
 
 
 def declared_backend_and_model(
-    names: "Sequence[str] | List[str]", *, project_root: Optional[str] = None
+    names: "Sequence[str] | List[str]",
+    *,
+    project_root: Optional[str] = None,
+    cwd: Optional[Any] = None,
+    backend: Optional[Any] = None,
 ) -> "tuple[str, str]":
     """Resolve a declaration to ``(backend_name, model_id)`` for a run record.
 
@@ -1247,10 +1249,18 @@ def declared_backend_and_model(
     caller building a ``RunRecord``
     (or the ``create-run`` CLI's ``--models`` flag) so the record stores the
     CHOSEN entry rather than a caller-guessed label (C2).
+
+    ``backend`` is the backend :func:`route` returned for the run: the answer is
+    that backend's own selection (no new ranking, no catalogue read). Without
+    it the declaration is ranked and resolved now, in ``cwd`` (default: the
+    current directory): a selection of its own.
     """
-    state = _resolve_declared_route(models=list(names), project_root=project_root)
-    entry = state.entry
-    model = _live_selection(state).model(entry)
+    bound = _bound_selection(backend) if backend is not None else None
+    if bound is None:
+        state = _resolve_declared_route(models=list(names), project_root=project_root, cwd=cwd)
+        bound = (_Selection(state), state.entry)
+    selection, entry = bound
+    model = selection.model(entry)
     return entry.drive, (model or entry.id)
 
 
@@ -1286,24 +1296,22 @@ def _ranking_factory(name: str, *, project_root: Optional[str] = None, cwd: Any 
 
 @dataclass(frozen=True)
 class _DeclaredRoute:
-    """One memoized declaration ranking.
+    """One declaration ranking, made for one :func:`route` call.
 
-    ``entry`` is the first usable entry (``resolve_declaration``'s answer),
-    ``reselector`` the ``declaration.Reselector`` that made it -- it keeps the
-    reachability cache and every endpoint recorded unreachable for the rest of
-    the process -- and ``expanded_names`` the declaration with each front door's
-    group members (R39). ``key`` is the memo key.
-
-    The ranking holds no model resolution past the selection it was made for:
-    ``fresh`` holds the resolutions that ranking made (its ranked Codex
-    entries), handed once to the first :class:`_Selection` and then dropped.
+    ``entry`` is the first usable entry, ``reselector`` the
+    ``declaration.Reselector`` that ranked it -- memoized per declaration, it
+    keeps the reachability cache and every endpoint recorded unreachable for
+    the rest of the process -- and ``expanded_names`` the declaration with each
+    front door's group members (R39). ``project_root`` and ``cwd`` are where
+    the ranking resolved its entries; ``fresh`` holds the resolutions the
+    ranking made for its usable Codex entries.
     """
 
     entry: Any
     reselector: Any
     expanded_names: tuple
     project_root: Optional[str] = None
-    key: Any = None
+    cwd: Optional[Any] = None
     fresh: Dict[str, Any] = field(default_factory=dict, compare=False)
 
 
@@ -1311,17 +1319,15 @@ class _Selection:
     """The model resolutions of ONE pipeline selection (one :func:`route` call).
 
     A Codex entry is resolved at most once per selection, against one catalogue
-    snapshot, so the model a call is sent and the catalogue its backend checks
-    it against agree. The backend :func:`route` returns holds its selection; the
-    next :func:`route` call makes a new one, so a newly released model is
-    selected by the next run. :func:`routed_model` and
-    :func:`declared_backend_and_model` use the selection a live backend holds
-    (:func:`_live_selection`). Thread-safe.
+    snapshot read in the route's ``cwd``, so the model a call is sent and the
+    catalogue its backend checks it against agree. A fall-through re-ranking
+    resolves an entry again; :meth:`adopt` makes that resolution the one the
+    call dispatches. Thread-safe.
     """
 
-    def __init__(self, route_state: _DeclaredRoute, resolved: Optional[Dict[str, Any]] = None) -> None:
+    def __init__(self, route_state: _DeclaredRoute) -> None:
         self.route = route_state
-        self._resolved: Dict[str, Any] = dict(resolved or {})
+        self._resolved: Dict[str, Any] = dict(route_state.fresh)
         self._lock = threading.Lock()
 
     def resolution(self, entry: Any) -> Any:
@@ -1332,9 +1338,16 @@ class _Selection:
             found = self._resolved.get(entry.id)
             if found is None:
                 found = self._resolved[entry.id] = _model_resolution().resolve_model(
-                    entry.id, project_root=self.route.project_root
+                    entry.id, project_root=self.route.project_root, cwd=self.route.cwd
                 )
             return found
+
+    def adopt(self, entry: Any) -> None:
+        """Take the resolution a re-ranking made for ``entry`` (an ``EntryState``), when it made one."""
+        resolved = getattr(getattr(entry, "selection", None), "resolved", None)
+        if resolved is not None and resolved.snapshot is not None and _is_codex(entry):
+            with self._lock:
+                self._resolved[entry.id] = resolved
 
     def model(self, entry: Any) -> Optional[str]:
         """The concrete model ``entry`` runs in this selection; a Codex entry's comes from its resolution."""
@@ -1342,24 +1355,35 @@ class _Selection:
         return resolved.model if resolved is not None else entry.model
 
 
-_live_selections: "weakref.WeakValueDictionary[Any, _Selection]" = weakref.WeakValueDictionary()
-"""The newest selection per route key, held only while a backend :func:`route`
-returned (or a caller) still holds it."""
+_bindings: Dict[int, "tuple[_Selection, Any]"] = {}
+_bindings_lock = threading.Lock()
 
 
-def _new_selection(route_state: _DeclaredRoute) -> _Selection:
-    """A new selection for ``route_state``: it takes the ranking's fresh resolutions, once."""
-    fresh = dict(route_state.fresh)
-    route_state.fresh.clear()
-    selection = _Selection(route_state, fresh)
-    _live_selections[route_state.key] = selection
-    return selection
+def _unbind(key: int) -> None:
+    with _bindings_lock:
+        _bindings.pop(key, None)
 
 
-def _live_selection(route_state: _DeclaredRoute) -> _Selection:
-    """The selection a live backend of this route holds, else a new one."""
-    found = _live_selections.get(route_state.key)
-    return found if found is not None else _new_selection(route_state)
+def _bind(backend: Any, selection: _Selection, entry: Any) -> None:
+    """Record that ``backend`` (returned by :func:`route`) runs ``entry`` in ``selection``.
+
+    Keyed by the backend object itself (dropped when it is collected), so two
+    overlapping routes of one declaration never answer for each other.
+    """
+    key = id(backend)
+    with _bindings_lock:
+        known = key in _bindings
+        _bindings[key] = (selection, entry)
+    if not known:
+        weakref.finalize(backend, _unbind, key)
+
+
+def _bound_selection(backend: Any) -> "Optional[tuple[_Selection, Any]]":
+    """``(selection, starting entry)`` of a backend :func:`route` returned, else None."""
+    if isinstance(backend, DeclarationBackend):
+        return backend._selection, backend.entry
+    with _bindings_lock:
+        return _bindings.get(id(backend))
 
 
 def _fresh_resolutions(ranking: Any) -> Dict[str, Any]:
@@ -1372,17 +1396,19 @@ def _fresh_resolutions(ranking: Any) -> Dict[str, Any]:
     return fresh
 
 
-_declared_entry_cache: Dict[Any, _DeclaredRoute] = {}
-"""Per-process memo of the declaration selection keyed by (names, root,
-output-contract identity).
+_declared_entry_cache: Dict[Any, Any] = {}
+"""Per-process memo of the declaration ``Reselector`` keyed by (names, root,
+output-contract identity, cwd).
 
-A declaration governs a whole run; re-probing reachability and quota on every
-call site would multiply live probes for no benefit. The contract identity is
-part of the key because a contract narrows the usable entries: a no-contract
-selection must never stand in for a contract one, nor one contract's for
-another's. Cleared by :func:`reset_declared_entry_cache` (a test seam, and a
-legitimate call after a mid-run re-selection that should re-probe), which also
-forgets every endpoint a :class:`DeclarationBackend` recorded unreachable."""
+The ranking itself is made again by every :func:`route` call (the Codex
+catalogue it resolves against changes), but through the same ``Reselector``,
+so reachability is probed once per process and an endpoint recorded
+unreachable stays ruled out. The contract identity is part of the key because
+a contract narrows the usable entries; the cwd because a Codex entry resolves
+in the directory its calls run in. Cleared by
+:func:`reset_declared_entry_cache` (a test seam, and a legitimate call after a
+mid-run re-selection that should re-probe), which also forgets every endpoint a
+:class:`DeclarationBackend` recorded unreachable."""
 
 
 def _resolve_declared_route(
@@ -1390,8 +1416,9 @@ def _resolve_declared_route(
     project_root: Optional[str] = None,
     output_contract: Optional[Any] = None,
     models: "Optional[Sequence[str]]" = None,
+    cwd: Optional[Any] = None,
 ) -> _DeclaredRoute:
-    """The memoized selection for the ACTIVE :data:`MODELS_ENV` declaration.
+    """A new ranking of the ACTIVE :data:`MODELS_ENV` declaration.
 
     Callers gate on ``declared_model_names() is not None`` before calling
     this (:func:`route`, :func:`routed_model`), so ``names`` is never
@@ -1400,9 +1427,9 @@ def _resolve_declared_route(
     With an ``output_contract`` the selection requirement comes from
     the completion layer's ``contract_requirements``, reached through
     :func:`~llm_kit.pipeline.runtime.platform._contract_seam`, and the memo is keyed
-    on the contract's ``identity()``. The first selection is exactly
-    :func:`resolve_declaration`'s (the same ``describe`` call), made through the
-    ``Reselector`` a :class:`DeclarationBackend` falls through with.
+    on the contract's ``identity()``. The ranking is :func:`resolve_declaration`'s
+    (the same ``describe`` call), made through the memoized ``Reselector`` a
+    :class:`DeclarationBackend` falls through with.
     """
     names = declared_model_names(models)
     identity: Optional[tuple] = None
@@ -1412,20 +1439,21 @@ def _resolve_declared_route(
         platform._require_contract(output_contract, seam)
         identity = tuple(output_contract.identity())
         requirements = seam.contract_requirements(output_contract)
-    key = (tuple(names), project_root, identity)
-    if key not in _declared_entry_cache:
+    where = Path(cwd) if cwd is not None else None
+    key = (tuple(names), project_root, identity, where)
+    reselector = _declared_entry_cache.get(key)
+    if reselector is None:
         declaration = _declaration_module()
         extra: Dict[str, Any] = {"requirements": requirements} if requirements else {}
-        reselector = declaration.Reselector(
+        reselector = _declared_entry_cache[key] = declaration.Reselector(
             list(names), project_root=project_root, caller=declaration.CALLER_PROCESS,
-            backend_factory=_ranking_factory, **extra,
+            backend_factory=_ranking_factory, cwd=where, **extra,
         )
-        ranking = reselector.ranking()
-        _declared_entry_cache[key] = _DeclaredRoute(
-            ranking.default, reselector, tuple(ranking.expanded_names), project_root, key,
-            _fresh_resolutions(ranking),
-        )
-    return _declared_entry_cache[key]
+    ranking = reselector.ranking()
+    return _DeclaredRoute(
+        ranking.default, reselector, tuple(ranking.expanded_names), project_root, where,
+        _fresh_resolutions(ranking),
+    )
 
 
 def _resolve_declared_entry(
@@ -1433,35 +1461,31 @@ def _resolve_declared_entry(
     project_root: Optional[str] = None,
     output_contract: Optional[Any] = None,
     models: "Optional[Sequence[str]]" = None,
+    cwd: Optional[Any] = None,
 ) -> Any:
-    """The first usable entry for the ACTIVE :data:`MODELS_ENV` declaration, memoized."""
+    """The first usable entry for the ACTIVE :data:`MODELS_ENV` declaration."""
     return _resolve_declared_route(
-        project_root=project_root, output_contract=output_contract, models=models
+        project_root=project_root, output_contract=output_contract, models=models, cwd=cwd
     ).entry
 
 
 def reset_declared_entry_cache() -> None:
     """Test seam: clear the per-process declaration memo (and its recorded failures)."""
     _declared_entry_cache.clear()
-    _live_selections.clear()
 
 
-def _backend_for_entry(entry: Any, selection: Optional[_Selection] = None) -> Any:
+def _backend_for_entry(entry: Any, resolved: Any = None) -> Any:
     """Instantiate the pipeline wrapper for a resolved declaration entry.
 
-    A Codex entry's backend is bound to the catalogue snapshot of its
-    resolution in ``selection`` and holds that selection, so it validates
-    against the catalogue its model came from and :func:`routed_model` reports
-    that model while the backend is in use.
+    A Codex entry's backend is bound to the catalogue snapshot of ``resolved``
+    (its resolution in the route's selection), so it validates against the
+    catalogue its model came from.
     """
     harness = (entry.harness or "").lower()
     if harness == "claude":
         return ClaudeCliBackend()
     if harness == "codex":
-        if selection is None:
-            return CodexCliBackend()
-        resolved = selection.resolution(entry)
-        return CodexCliBackend(catalog=getattr(resolved, "snapshot", None), selection=selection)
+        return CodexCliBackend(catalog=getattr(resolved, "snapshot", None))
     if harness == "opencode":
         return OpencodeCliBackend()
     if entry.id == "openrouter":
@@ -1521,7 +1545,7 @@ class DeclarationBackend:
         selection: Optional[_Selection] = None,
     ) -> None:
         self._state = route_state
-        self._selection = selection if selection is not None else _new_selection(route_state)
+        self._selection = selection if selection is not None else _Selection(route_state)
         self._openrouter = openrouter
         self._built: Dict[str, Any] = {}
         self._lock = threading.Lock()
@@ -1537,10 +1561,12 @@ class DeclarationBackend:
     def _backend_for(self, entry: Any) -> Any:
         if entry.id == "openrouter" and self._openrouter is not None:
             return self._openrouter
+        resolved = self._selection.resolution(entry)
+        key = (entry.id, id(resolved) if resolved is not None else None)
         with self._lock:
-            built = self._built.get(entry.id)
+            built = self._built.get(key)
             if built is None:
-                built = self._built[entry.id] = _backend_for_entry(entry, self._selection)
+                built = self._built[key] = _backend_for_entry(entry, resolved)
             return built
 
     def _start(self) -> "tuple[Any, Any]":
@@ -1549,6 +1575,7 @@ class DeclarationBackend:
         entry = self._state.entry
         if entry.id in reselector.unreachable:
             entry = reselector.select()
+            self._selection.adopt(entry)
         while True:
             backend = self._backend_for(entry)
             if not isinstance(backend, ModelEndpointBackend):
@@ -1565,6 +1592,7 @@ class DeclarationBackend:
                 none_left = True
             else:
                 none_left = False
+                self._selection.adopt(entry)
             if none_left:
                 raise _unavailable(probe)
 
@@ -1577,10 +1605,14 @@ class DeclarationBackend:
         options: Optional[BackendOptions] = None,
     ) -> LLMResponse:
         declaration = _declaration_module()
-        routed_id = self._state.entry.id
+        routed_id = self.entry.id
         opts = options or BackendOptions()
 
         def call(entry: Any) -> LLMResponse:
+            # A fall-through entry comes from a re-ranking that resolved it
+            # again: the call runs that resolution, not an older one.
+            if entry is not self.entry:
+                self._selection.adopt(entry)
             backend = self._backend_for(entry)
             run_model = model if entry.id == routed_id else (self._selection.model(entry) or model)
             sent = opts
@@ -1647,6 +1679,7 @@ def route(
     output_contract: Optional[Any] = None,
     models: "Optional[Sequence[str]]" = None,
     project_root: Optional[str] = None,
+    cwd: Optional[Any] = None,
 ) -> Any:
     """Return the backend for this call's declaration.
 
@@ -1686,6 +1719,13 @@ def route(
     it and refusing at dispatch. The default entry (no :data:`MODELS_ENV`) is
     not re-selected: the adapter's pre-dispatch refusal guards it, so an
     unsatisfiable contract fails before any request rather than downgrading.
+
+    Each call ranks the declaration again and is a selection of its own: a
+    Codex entry is resolved against the catalogue as it is now, in ``cwd`` (the
+    directory the calls will run in; default: the current directory), so a
+    newly released or newly available model is chosen by the next call. Pass
+    the returned backend to :func:`routed_model` and
+    :func:`declared_backend_and_model` to report that selection's model.
     """
     if mock is not None:
         return mock
@@ -1698,11 +1738,11 @@ def route(
         names = _configured_default_names(project_root)
     if names is not None:
         state = _resolve_declared_route(
-            output_contract=output_contract, models=names, project_root=project_root
+            output_contract=output_contract, models=names, project_root=project_root, cwd=cwd
         )
-        # Each route() call is a new selection: a Codex entry is resolved
-        # against the catalogue as it is now, not as an earlier run saw it.
-        selection = _new_selection(state)
+        # Each route() call is a new ranking and selection: a Codex entry is
+        # resolved against the catalogue as it is now, not as an earlier run saw it.
+        selection = _Selection(state)
         if len(state.expanded_names) > 1:
             # More than one endpoint may serve this declaration: fall through
             # on busy and unreachable endpoints (R39-R41).
@@ -1713,7 +1753,8 @@ def route(
             # client, endpoint pin and budget wrapper a bare per-call
             # OpenAICompatBackend() would drop, and is reused across calls.
             return openrouter
-        backend = _backend_for_entry(entry, selection)
+        backend = _backend_for_entry(entry, selection.resolution(entry))
+        _bind(backend, selection, entry)
         # PROBE ONLY THE SELECTED ENTRY, and only here. One ping per route()
         # call. A server that dies MID-run surfaces instead as
         # HALT_UNREACHABLE on the failing call.
@@ -1736,6 +1777,8 @@ def routed_model(
     output_contract: Optional[Any] = None,
     models: "Optional[Sequence[str]]" = None,
     project_root: Optional[str] = None,
+    cwd: Optional[Any] = None,
+    backend: Optional[Any] = None,
 ) -> str:
     """Resolve the model a routed call should run, truthfully.
 
@@ -1762,9 +1805,20 @@ def routed_model(
     Pass the same ``models``, ``openrouter``, ``mock`` and ``output_contract`` given to
     :func:`route`: a contract can select a different entry, and the model
     must be that entry's.
+
+    ``backend`` is the backend :func:`route` returned: its own selection and
+    starting entry answer, with no new ranking or catalogue read, so two
+    overlapping routes of one declaration each report their own model. Without
+    it the declaration is ranked and resolved again, in ``cwd``.
     """
     if mock is not None:
         return requested_model
+    bound = _bound_selection(backend) if backend is not None else None
+    if bound is not None:
+        selection, entry = bound
+        if entry.id == "openrouter" and requested_model:
+            return requested_model
+        return selection.model(entry) or requested_model
     _refuse_removed_routing_env(models)
     names = declared_model_names(models)
     if names is None and openrouter is not None:
@@ -1773,12 +1827,12 @@ def routed_model(
         project_root = project_root or os.getcwd()
         names = _configured_default_names(project_root)
     route_state = _resolve_declared_route(
-        output_contract=output_contract, models=names, project_root=project_root
+        output_contract=output_contract, models=names, project_root=project_root, cwd=cwd
     )
     entry = route_state.entry
     if entry.id == "openrouter" and requested_model:
         return requested_model
-    return _live_selection(route_state).model(entry) or requested_model
+    return _Selection(route_state).model(entry) or requested_model
 
 
 __all__ = [

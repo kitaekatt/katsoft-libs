@@ -1414,7 +1414,10 @@ def call_with_fallthrough(
     endpoint's own exception propagates -- not the floor -- so the caller
     classifies it exactly as it would without fall-through. Each entry is
     called at most once per unit. ``first`` is the entry to call first (an
-    :class:`EntryState`, or any object with the entry's ``id``).
+    :class:`EntryState`, or any object with the entry's ``id``). A fall-through
+    entry is the re-ranking's :class:`EntryState`; when the ranking built a
+    selection for it (``selection``), ``call`` dispatches on that selection,
+    not on one resolved earlier.
     """
     entry = first
     skip: set = set()

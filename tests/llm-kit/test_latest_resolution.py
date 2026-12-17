@@ -183,7 +183,7 @@ def test_a_pipeline_route_resolves_its_codex_entry_once(monkeypatch, tmp_path):
     pipeline_backends.reset_declared_entry_cache()
     try:
         backend = pipeline_backends.route(models=["sol"], project_root=str(tmp_path))
-        model = pipeline_backends.routed_model("requested", models=["sol"], project_root=str(tmp_path))
+        model = pipeline_backends.routed_model("requested", models=["sol"], backend=backend)
     finally:
         pipeline_backends.reset_declared_entry_cache()
     assert model == "gpt-6.2-sol"
@@ -237,7 +237,7 @@ def test_build_argv_sends_the_resolved_effort_and_refuses_another_entrys_resolut
     assert "model_reasoning_effort=max" in argv and _model_of(argv) == "gpt-6-luna"
     sol = EndpointEntry(id="s", base_url=None, model=None, kind=HARNESS_KIND, harness="codex",
                         model_family="sol")
-    with pytest.raises(HarnessAdapterError, match="entry 'l'"):
+    with pytest.raises(HarnessAdapterError, match="another entry"):
         adapter.build_argv(sol, tmp_path, prompt="p", resolved=resolved)
 
 
@@ -296,15 +296,15 @@ def test_a_pipeline_run_reads_once_through_complete_and_the_next_run_sees_a_new_
     pipeline_backends.reset_declared_entry_cache()
     try:
         backend = pipeline_backends.route(models=["sol"])
-        model = pipeline_backends.routed_model("", models=["sol"])
+        model = pipeline_backends.routed_model("", models=["sol"], backend=backend)
         backend.complete("s", "u", model=model, options=PipelineOptions())
-        assert pipeline_backends.declared_backend_and_model(["sol"]) == ("codex-cli", "gpt-6.2-sol")
+        assert pipeline_backends.declared_backend_and_model(["sol"], backend=backend) == ("codex-cli", "gpt-6.2-sol")
         assert _model_of(runner.calls[-1]) == "gpt-6.2-sol"
         assert len(reads) == 1  # ranking, routed model, run record and dispatch share one read
         # a newer sol is released between runs: the next run selects it
         reads = fx.stub_catalog(monkeypatch, "gpt-6.4-sol")
         backend = pipeline_backends.route(models=["sol"])
-        model = pipeline_backends.routed_model("", models=["sol"])
+        model = pipeline_backends.routed_model("", models=["sol"], backend=backend)
         backend.complete("s", "u", model=model, options=PipelineOptions())
         assert model == "gpt-6.4-sol" and _model_of(runner.calls[-1]) == "gpt-6.4-sol"
         assert len(reads) == 1
@@ -313,6 +313,7 @@ def test_a_pipeline_run_reads_once_through_complete_and_the_next_run_sees_a_new_
 
 
 def test_a_pipeline_ranking_skips_a_codex_entry_it_cannot_resolve(monkeypatch, tmp_path):
+    _declared_order(monkeypatch)
     _registry(monkeypatch, tmp_path, "  nova: {harness: codex, model_family: nova}\n"
                                      "  sol: {harness: codex, model_family: sol}\n")
     fx.stub_catalog(monkeypatch)
@@ -325,7 +326,7 @@ def test_a_pipeline_ranking_skips_a_codex_entry_it_cannot_resolve(monkeypatch, t
             pipeline_backends.route(models=["nova"])
         backend = pipeline_backends.route(models=["nova", "sol"])
         assert backend.entry.id == "sol"
-        assert pipeline_backends.routed_model("", models=["nova", "sol"]) == "gpt-6.2-sol"
+        assert pipeline_backends.routed_model("", models=["nova", "sol"], backend=backend) == "gpt-6.2-sol"
     finally:
         pipeline_backends.reset_declared_entry_cache()
 
@@ -339,3 +340,145 @@ def test_models_resolve_applies_a_model_override_in_its_one_selection(monkeypatc
     cli_models._cmd_resolve(["sol"], "gpt-6.1-sol", False, None)
     assert json.loads(capsys.readouterr().out)["model"] == "gpt-6.1-sol"
     assert len(reads) == 1
+
+
+# --- second correction round ----------------------------------------------------------------
+
+
+def test_overlapping_routes_on_one_key_each_report_their_own_selection(monkeypatch):
+    from llm_kit.pipeline.runtime.platform import BackendOptions as PipelineOptions
+
+    runner = _pipeline_runner(monkeypatch)
+    fx.stub_catalog(monkeypatch)
+    pipeline_backends.reset_declared_entry_cache()
+    try:
+        first = pipeline_backends.route(models=["sol"])
+        fx.stub_catalog(monkeypatch, "gpt-6.4-sol")
+        second = pipeline_backends.route(models=["sol"])
+        first_model = pipeline_backends.routed_model("", models=["sol"], backend=first)
+        second_model = pipeline_backends.routed_model("", models=["sol"], backend=second)
+        assert (first_model, second_model) == ("gpt-6.2-sol", "gpt-6.4-sol")
+        assert pipeline_backends.declared_backend_and_model(["sol"], backend=first) == ("codex-cli", "gpt-6.2-sol")
+        first.complete("s", "u", model=first_model, options=PipelineOptions())
+        assert _model_of(runner.calls[-1]) == "gpt-6.2-sol"
+    finally:
+        pipeline_backends.reset_declared_entry_cache()
+
+
+def _declared_order(monkeypatch):
+    """Rank in declared order: no live quota reading orders these entries."""
+    monkeypatch.setattr(declaration, "_pace", lambda fresh: (None, ""))
+
+
+def test_a_preferred_family_released_between_routes_is_selected_by_the_next_route(monkeypatch, tmp_path):
+    _declared_order(monkeypatch)
+    _registry(monkeypatch, tmp_path, "  nova: {harness: codex, model_family: nova}\n"
+                                     "  sol: {harness: codex, model_family: sol}\n")
+    fx.stub_catalog(monkeypatch)
+    pipeline_backends.reset_declared_entry_cache()
+    try:
+        assert pipeline_backends.route(models=["nova", "sol"]).entry.id == "sol"
+        fx.stub_catalog(monkeypatch, "gpt-7-nova")
+        backend = pipeline_backends.route(models=["nova", "sol"])
+        assert backend.entry.id == "nova"
+        assert pipeline_backends.routed_model("", models=["nova", "sol"], backend=backend) == "gpt-7-nova"
+    finally:
+        pipeline_backends.reset_declared_entry_cache()
+
+
+def test_a_fall_through_dispatches_the_model_its_re_ranking_resolved(monkeypatch):
+    from llm_kit.dispatch import declaration as declaration_module
+    from llm_kit.pipeline.runtime.platform import BackendOptions as PipelineOptions
+
+    class Busy(RuntimeError):
+        pass
+
+    _declared_order(monkeypatch)
+    runner = _Runner()
+    sent: list = []
+
+    def busy_for_sol(argv, request, cwd, **kwargs):
+        sent.append(_model_of([str(a) for a in argv]))
+        if sent[-1].endswith("-sol"):
+            raise Busy("sol is busy")
+        return runner(argv, request, cwd, **kwargs)
+
+    real = pipeline_backends._backend_for_entry
+
+    def with_runner(entry, *args, **kwargs):
+        backend = real(entry, *args, **kwargs)
+        if isinstance(backend, pipeline_backends.CodexCliBackend):
+            backend = dataclasses.replace(backend, runner=busy_for_sol, argv_prefix=("codex",))
+        return backend
+
+    monkeypatch.setattr(pipeline_backends, "_backend_for_entry", with_runner)
+    real_reason = declaration_module.fallthrough_reason
+    monkeypatch.setattr(
+        declaration_module, "fallthrough_reason",
+        lambda exc, **kw: declaration_module.FALLTHROUGH_BUSY if isinstance(exc, Busy) else real_reason(exc, **kw),
+    )
+    fx.stub_catalog(monkeypatch)
+    pipeline_backends.reset_declared_entry_cache()
+    try:
+        backend = pipeline_backends.route(models=["sol", "luna"])
+        model = pipeline_backends.routed_model("", models=["sol", "luna"], backend=backend)
+        fx.stub_catalog(monkeypatch, "gpt-6.5-luna")  # released before the fall-through re-ranks
+        backend.complete("s", "u", model=model, options=PipelineOptions())
+    finally:
+        pipeline_backends.reset_declared_entry_cache()
+    assert sent == ["gpt-6.2-sol", "gpt-6.5-luna"]
+
+
+def test_build_argv_refuses_a_same_id_resolution_of_another_selector(tmp_path):
+    from llm_kit.adapters.harness_adapters import CodexAdapter
+    from llm_kit.dispatch.model_resolution import resolve_model
+    from llm_kit.registry.effort import HarnessAdapterError
+
+    adapter = CodexAdapter(argv_prefix=("codex",))
+    reader = lambda cwd, env=None: fx.snapshot()  # noqa: E731
+    sol = EndpointEntry(id="x", base_url=None, model=None, kind=HARNESS_KIND, harness="codex", model_family="sol")
+    luna_layer = dataclasses.replace(sol, model_family="luna")  # the same id from another layer
+    pinned_layer = dataclasses.replace(sol, model_family=None, model="gpt-6-luna")
+    for other in (luna_layer, pinned_layer):
+        with pytest.raises(HarnessAdapterError, match="another"):
+            adapter.build_argv(sol, tmp_path, prompt="p", resolved=resolve_model(other, reader=reader))
+    claude_layer = dataclasses.replace(resolve_model(sol, reader=reader), harness="claude")
+    with pytest.raises(HarnessAdapterError, match="another"):
+        adapter.build_argv(sol, tmp_path, prompt="p", resolved=claude_layer)
+    # an intentional exact override still runs
+    override = resolve_model(sol, model="gpt-6-luna", reader=reader)
+    assert _model_of(adapter.build_argv(sol, tmp_path, prompt="p", resolved=override)) == "gpt-6-luna"
+
+
+def test_a_pipeline_route_selects_in_its_call_directory(monkeypatch, tmp_path):
+    from llm_kit.pipeline.runtime.platform import BackendOptions as PipelineOptions
+
+    runner = _pipeline_runner(monkeypatch)
+    reads = fx.stub_catalog(monkeypatch)
+    pipeline_backends.reset_declared_entry_cache()
+    try:
+        backend = pipeline_backends.route(models=["sol"], cwd=tmp_path)
+        model = pipeline_backends.routed_model("", models=["sol"], backend=backend)
+        backend.complete("s", "u", model=model, options=PipelineOptions(cwd=tmp_path))
+    finally:
+        pipeline_backends.reset_declared_entry_cache()
+    assert reads == [tmp_path] and _model_of(runner.calls[-1]) == "gpt-6.2-sol"
+
+
+def test_a_protocol_request_selects_in_its_cwd(monkeypatch, tmp_path):
+    import argparse
+
+    from llm_kit.cli import completion
+
+    seen: dict = {}
+
+    def capture(endpoint=None, **kwargs):
+        seen.update(kwargs)
+        return create_backend(endpoint, **kwargs)
+
+    fx.stub_catalog(monkeypatch)
+    monkeypatch.setattr(completion, "create_backend", capture)
+    args = argparse.Namespace(project_root=None)
+    payload = {"protocol": 1, "endpoint": "sol", "prompt": "u", "options": {"cwd": str(tmp_path)}}
+    _system, _user, selection, _options, _source = completion._request_from_protocol(args, payload)
+    assert Path(seen["cwd"]) == tmp_path and selection.resolved.snapshot.cwd == tmp_path
