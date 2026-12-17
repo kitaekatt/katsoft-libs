@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import os
 import threading
+import weakref
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
@@ -646,6 +647,9 @@ class CodexCliBackend(_LazyDelegate):
     #: The Codex catalogue snapshot the delegate validates against (None: it
     #: reads one per call).
     catalog: Optional[Any] = field(default=None, repr=False, compare=False)
+    #: The pipeline selection the model came from (see ``route``), held while
+    #: this backend is in use so ``routed_model`` reports the same model.
+    selection: Optional[Any] = field(default=None, repr=False, compare=False)
     name: str = field(default="codex-cli", init=False)
 
     def _backend(self) -> Any:
@@ -1218,13 +1222,15 @@ def resolve_declaration(
     cannot satisfy them is skipped rather than selected and refused at
     dispatch. :func:`route` passes an output contract's
     ``contract_requirements``. Empty or ``None`` passes nothing, so the call
-    is exactly the no-requirement call.
+    is exactly the no-requirement call. A Codex entry is resolved while it is
+    ranked (:func:`_ranking_factory`), so one whose model cannot be resolved
+    here is ranked ``unavailable`` and the next entry is chosen.
     """
     declaration = _declaration_module()
     extra: Dict[str, Any] = {"requirements": requirements} if requirements else {}
     ranking = declaration.describe(
         list(names), project_root=project_root, caller=declaration.CALLER_PROCESS,
-        **extra,
+        backend_factory=_ranking_factory, **extra,
     )
     return ranking.default
 
@@ -1242,10 +1248,10 @@ def declared_backend_and_model(
     (or the ``create-run`` CLI's ``--models`` flag) so the record stores the
     CHOSEN entry rather than a caller-guessed label (C2).
     """
-    entry = resolve_declaration(names, project_root=project_root)
-    if _is_codex(entry):
-        return entry.drive, _model_resolution().resolve_model(entry.id, project_root=project_root).model
-    return entry.drive, (entry.model or entry.id)
+    state = _resolve_declared_route(models=list(names), project_root=project_root)
+    entry = state.entry
+    model = _live_selection(state).model(entry)
+    return entry.drive, (model or entry.id)
 
 
 def _is_codex(entry: Any) -> bool:
@@ -1258,43 +1264,112 @@ def _model_resolution() -> Any:
     return model_resolution
 
 
+def _ranking_factory(name: str, *, project_root: Optional[str] = None, cwd: Any = None) -> Any:
+    """The ``describe`` factory of a pipeline ranking.
+
+    A Codex entry is resolved (one catalogue read), so an entry whose model
+    cannot be resolved here is ranked unavailable and the next one is chosen.
+    An id no registry declares is built as ``describe``'s own default factory
+    builds it; any other entry builds nothing here (None), exactly as a
+    ranking without a factory treats it.
+    """
+    from llm_kit.dispatch.factory import create_backend  # noqa: PLC0415
+    from llm_kit.registry.models import discover_model_entries  # noqa: PLC0415
+
+    found = discover_model_entries(project_root=project_root).get(name)
+    if found is None:
+        return create_backend(name, project_root=project_root)
+    if _is_codex(found):
+        return create_backend(name, project_root=project_root, cwd=cwd)
+    return None
+
+
 @dataclass(frozen=True)
 class _DeclaredRoute:
-    """One memoized declaration selection.
+    """One memoized declaration ranking.
 
     ``entry`` is the first usable entry (``resolve_declaration``'s answer),
     ``reselector`` the ``declaration.Reselector`` that made it -- it keeps the
     reachability cache and every endpoint recorded unreachable for the rest of
     the process -- and ``expanded_names`` the declaration with each front door's
-    group members (R39).
+    group members (R39). ``key`` is the memo key.
+
+    The ranking holds no model resolution past the selection it was made for:
+    ``fresh`` holds the resolutions that ranking made (its ranked Codex
+    entries), handed once to the first :class:`_Selection` and then dropped.
     """
 
     entry: Any
     reselector: Any
     expanded_names: tuple
     project_root: Optional[str] = None
-    #: entry id -> its resolution (concrete model, menu, catalogue snapshot). A
-    #: Codex entry is resolved once for the route, so the model a call is sent
-    #: and the catalogue its backend checks it against come from one snapshot.
-    resolved: Dict[str, Any] = field(default_factory=dict, compare=False)
+    key: Any = None
+    fresh: Dict[str, Any] = field(default_factory=dict, compare=False)
 
 
-def _route_resolution(route: _DeclaredRoute, entry: Any) -> Any:
-    """``entry``'s resolution for ``route``: read once, then reused (None for a non-Codex entry)."""
-    if not _is_codex(entry):
-        return None
-    found = route.resolved.get(entry.id)
-    if found is None:
-        found = route.resolved[entry.id] = _model_resolution().resolve_model(
-            entry.id, project_root=route.project_root
-        )
-    return found
+class _Selection:
+    """The model resolutions of ONE pipeline selection (one :func:`route` call).
+
+    A Codex entry is resolved at most once per selection, against one catalogue
+    snapshot, so the model a call is sent and the catalogue its backend checks
+    it against agree. The backend :func:`route` returns holds its selection; the
+    next :func:`route` call makes a new one, so a newly released model is
+    selected by the next run. :func:`routed_model` and
+    :func:`declared_backend_and_model` use the selection a live backend holds
+    (:func:`_live_selection`). Thread-safe.
+    """
+
+    def __init__(self, route_state: _DeclaredRoute, resolved: Optional[Dict[str, Any]] = None) -> None:
+        self.route = route_state
+        self._resolved: Dict[str, Any] = dict(resolved or {})
+        self._lock = threading.Lock()
+
+    def resolution(self, entry: Any) -> Any:
+        """``entry``'s resolution in this selection: read once (None for a non-Codex entry)."""
+        if not _is_codex(entry):
+            return None
+        with self._lock:
+            found = self._resolved.get(entry.id)
+            if found is None:
+                found = self._resolved[entry.id] = _model_resolution().resolve_model(
+                    entry.id, project_root=self.route.project_root
+                )
+            return found
+
+    def model(self, entry: Any) -> Optional[str]:
+        """The concrete model ``entry`` runs in this selection; a Codex entry's comes from its resolution."""
+        resolved = self.resolution(entry)
+        return resolved.model if resolved is not None else entry.model
 
 
-def _route_model(route: _DeclaredRoute, entry: Any) -> Optional[str]:
-    """The concrete model ``entry`` runs on this route; a Codex entry's comes from its resolution."""
-    resolved = _route_resolution(route, entry)
-    return resolved.model if resolved is not None else entry.model
+_live_selections: "weakref.WeakValueDictionary[Any, _Selection]" = weakref.WeakValueDictionary()
+"""The newest selection per route key, held only while a backend :func:`route`
+returned (or a caller) still holds it."""
+
+
+def _new_selection(route_state: _DeclaredRoute) -> _Selection:
+    """A new selection for ``route_state``: it takes the ranking's fresh resolutions, once."""
+    fresh = dict(route_state.fresh)
+    route_state.fresh.clear()
+    selection = _Selection(route_state, fresh)
+    _live_selections[route_state.key] = selection
+    return selection
+
+
+def _live_selection(route_state: _DeclaredRoute) -> _Selection:
+    """The selection a live backend of this route holds, else a new one."""
+    found = _live_selections.get(route_state.key)
+    return found if found is not None else _new_selection(route_state)
+
+
+def _fresh_resolutions(ranking: Any) -> Dict[str, Any]:
+    """The resolutions a ranking's factory made for its usable Codex entries, by entry id."""
+    fresh: Dict[str, Any] = {}
+    for state in getattr(ranking, "rendered_entries", ()):
+        resolved = getattr(getattr(state, "selection", None), "resolved", None)
+        if resolved is not None and resolved.snapshot is not None:
+            fresh[state.id] = resolved
+    return fresh
 
 
 _declared_entry_cache: Dict[Any, _DeclaredRoute] = {}
@@ -1343,11 +1418,12 @@ def _resolve_declared_route(
         extra: Dict[str, Any] = {"requirements": requirements} if requirements else {}
         reselector = declaration.Reselector(
             list(names), project_root=project_root, caller=declaration.CALLER_PROCESS,
-            **extra,
+            backend_factory=_ranking_factory, **extra,
         )
         ranking = reselector.ranking()
         _declared_entry_cache[key] = _DeclaredRoute(
-            ranking.default, reselector, tuple(ranking.expanded_names), project_root
+            ranking.default, reselector, tuple(ranking.expanded_names), project_root, key,
+            _fresh_resolutions(ranking),
         )
     return _declared_entry_cache[key]
 
@@ -1367,20 +1443,25 @@ def _resolve_declared_entry(
 def reset_declared_entry_cache() -> None:
     """Test seam: clear the per-process declaration memo (and its recorded failures)."""
     _declared_entry_cache.clear()
+    _live_selections.clear()
 
 
-def _backend_for_entry(entry: Any, resolved: Any = None) -> Any:
+def _backend_for_entry(entry: Any, selection: Optional[_Selection] = None) -> Any:
     """Instantiate the pipeline wrapper for a resolved declaration entry.
 
-    A Codex entry's backend is bound to the catalogue snapshot of ``resolved``
-    (its route resolution), so it validates against the catalogue its model
-    came from.
+    A Codex entry's backend is bound to the catalogue snapshot of its
+    resolution in ``selection`` and holds that selection, so it validates
+    against the catalogue its model came from and :func:`routed_model` reports
+    that model while the backend is in use.
     """
     harness = (entry.harness or "").lower()
     if harness == "claude":
         return ClaudeCliBackend()
     if harness == "codex":
-        return CodexCliBackend(catalog=getattr(resolved, "snapshot", None))
+        if selection is None:
+            return CodexCliBackend()
+        resolved = selection.resolution(entry)
+        return CodexCliBackend(catalog=getattr(resolved, "snapshot", None), selection=selection)
     if harness == "opencode":
         return OpencodeCliBackend()
     if entry.id == "openrouter":
@@ -1435,8 +1516,12 @@ class DeclarationBackend:
     backends are cached under a lock and the reselection is serialized.
     """
 
-    def __init__(self, route_state: _DeclaredRoute, *, openrouter: Optional[Any] = None) -> None:
+    def __init__(
+        self, route_state: _DeclaredRoute, *, openrouter: Optional[Any] = None,
+        selection: Optional[_Selection] = None,
+    ) -> None:
         self._state = route_state
+        self._selection = selection if selection is not None else _new_selection(route_state)
         self._openrouter = openrouter
         self._built: Dict[str, Any] = {}
         self._lock = threading.Lock()
@@ -1445,7 +1530,7 @@ class DeclarationBackend:
         self.name = getattr(self.backend, "name", "declaration")
 
     def __getattr__(self, attr: str) -> Any:
-        if attr in ("backend", "_state", "_built", "_lock", "_raised", "_openrouter"):
+        if attr in ("backend", "_state", "_selection", "_built", "_lock", "_raised", "_openrouter"):
             raise AttributeError(attr)
         return getattr(self.backend, attr)
 
@@ -1455,9 +1540,7 @@ class DeclarationBackend:
         with self._lock:
             built = self._built.get(entry.id)
             if built is None:
-                built = self._built[entry.id] = _backend_for_entry(
-                    entry, _route_resolution(self._state, entry)
-                )
+                built = self._built[entry.id] = _backend_for_entry(entry, self._selection)
             return built
 
     def _start(self) -> "tuple[Any, Any]":
@@ -1499,7 +1582,7 @@ class DeclarationBackend:
 
         def call(entry: Any) -> LLMResponse:
             backend = self._backend_for(entry)
-            run_model = model if entry.id == routed_id else (_route_model(self._state, entry) or model)
+            run_model = model if entry.id == routed_id else (self._selection.model(entry) or model)
             sent = opts
             if entry.kind == "transport" and sent.max_retries is None:
                 sent = replace(sent, max_retries=0)
@@ -1617,17 +1700,20 @@ def route(
         state = _resolve_declared_route(
             output_contract=output_contract, models=names, project_root=project_root
         )
+        # Each route() call is a new selection: a Codex entry is resolved
+        # against the catalogue as it is now, not as an earlier run saw it.
+        selection = _new_selection(state)
         if len(state.expanded_names) > 1:
             # More than one endpoint may serve this declaration: fall through
             # on busy and unreachable endpoints (R39-R41).
-            return DeclarationBackend(state, openrouter=openrouter)
+            return DeclarationBackend(state, openrouter=openrouter, selection=selection)
         entry = state.entry
         if entry.id == "openrouter" and openrouter is not None:
             # The caller's instance IS the openrouter entry: it carries the
             # client, endpoint pin and budget wrapper a bare per-call
             # OpenAICompatBackend() would drop, and is reused across calls.
             return openrouter
-        backend = _backend_for_entry(entry, _route_resolution(state, entry))
+        backend = _backend_for_entry(entry, selection)
         # PROBE ONLY THE SELECTED ENTRY, and only here. One ping per route()
         # call. A server that dies MID-run surfaces instead as
         # HALT_UNREACHABLE on the failing call.
@@ -1692,7 +1778,7 @@ def routed_model(
     entry = route_state.entry
     if entry.id == "openrouter" and requested_model:
         return requested_model
-    return _route_model(route_state, entry) or requested_model
+    return _live_selection(route_state).model(entry) or requested_model
 
 
 __all__ = [

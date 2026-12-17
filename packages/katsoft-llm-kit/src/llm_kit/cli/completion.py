@@ -150,11 +150,14 @@ def _request_from_flags(args: argparse.Namespace) -> "tuple[str, str, Any, Backe
     if requirements is not None and not declared:
         raise ValueError("--requirements needs --models: it filters a declaration")
     state = (
-        _first_usable_state(declared, args.project_root, requirements, cwd=args.cwd) if declared else None
+        _first_usable_state(
+            declared, args.project_root, requirements, model=args.model, cheap=flag("cheap"), cwd=args.cwd
+        )
+        if declared else None
     )
     selection = getattr(state, "selection", None)
-    if selection is None or args.model or flag("cheap"):
-        # No ranked selection to reuse, or a per-entry override that selects another model.
+    if selection is None:
+        # No declaration: the default endpoint, with the same overrides.
         selection = create_backend(
             state.id if state is not None else None,
             model=args.model,

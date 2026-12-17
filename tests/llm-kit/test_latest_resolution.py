@@ -268,3 +268,74 @@ def test_a_codex_backend_refuses_a_selection_made_for_another_directory(monkeypa
     with pytest.raises(ModelResolutionError, match="this call runs in") as caught:
         backend.complete("s", "u", model=selection.model, options=BackendOptions(cwd=there))
     assert caught.value.reason == "catalog-unverified" and runner.calls == []
+
+
+# --- the pipeline: one selection per route() call, through complete() ---------------------
+
+
+def _pipeline_runner(monkeypatch):
+    """Route every pipeline Codex wrapper through a stub `codex exec` runner."""
+    runner = _Runner()
+    real = pipeline_backends._backend_for_entry
+
+    def with_runner(entry, *args, **kwargs):
+        backend = real(entry, *args, **kwargs)
+        if isinstance(backend, pipeline_backends.CodexCliBackend):
+            backend = dataclasses.replace(backend, runner=runner, argv_prefix=("codex",))
+        return backend
+
+    monkeypatch.setattr(pipeline_backends, "_backend_for_entry", with_runner)
+    return runner
+
+
+def test_a_pipeline_run_reads_once_through_complete_and_the_next_run_sees_a_new_release(monkeypatch):
+    from llm_kit.pipeline.runtime.platform import BackendOptions as PipelineOptions
+
+    runner = _pipeline_runner(monkeypatch)
+    reads = fx.stub_catalog(monkeypatch)
+    pipeline_backends.reset_declared_entry_cache()
+    try:
+        backend = pipeline_backends.route(models=["sol"])
+        model = pipeline_backends.routed_model("", models=["sol"])
+        backend.complete("s", "u", model=model, options=PipelineOptions())
+        assert pipeline_backends.declared_backend_and_model(["sol"]) == ("codex-cli", "gpt-6.2-sol")
+        assert _model_of(runner.calls[-1]) == "gpt-6.2-sol"
+        assert len(reads) == 1  # ranking, routed model, run record and dispatch share one read
+        # a newer sol is released between runs: the next run selects it
+        reads = fx.stub_catalog(monkeypatch, "gpt-6.4-sol")
+        backend = pipeline_backends.route(models=["sol"])
+        model = pipeline_backends.routed_model("", models=["sol"])
+        backend.complete("s", "u", model=model, options=PipelineOptions())
+        assert model == "gpt-6.4-sol" and _model_of(runner.calls[-1]) == "gpt-6.4-sol"
+        assert len(reads) == 1
+    finally:
+        pipeline_backends.reset_declared_entry_cache()
+
+
+def test_a_pipeline_ranking_skips_a_codex_entry_it_cannot_resolve(monkeypatch, tmp_path):
+    _registry(monkeypatch, tmp_path, "  nova: {harness: codex, model_family: nova}\n"
+                                     "  sol: {harness: codex, model_family: sol}\n")
+    fx.stub_catalog(monkeypatch)
+    pipeline_backends.reset_declared_entry_cache()
+    try:
+        with pytest.raises(declaration.NoUsableRoutingTarget) as caught:
+            pipeline_backends.resolve_declaration(["nova"])
+        assert caught.value.dispositions[0].disposition == declaration.DISPOSITION_UNAVAILABLE
+        with pytest.raises(declaration.NoUsableRoutingTarget):
+            pipeline_backends.route(models=["nova"])
+        backend = pipeline_backends.route(models=["nova", "sol"])
+        assert backend.entry.id == "sol"
+        assert pipeline_backends.routed_model("", models=["nova", "sol"]) == "gpt-6.2-sol"
+    finally:
+        pipeline_backends.reset_declared_entry_cache()
+
+
+def test_models_resolve_applies_a_model_override_in_its_one_selection(monkeypatch, capsys):
+    import json
+
+    from llm_kit.cli import models as cli_models
+
+    reads = fx.stub_catalog(monkeypatch)
+    cli_models._cmd_resolve(["sol"], "gpt-6.1-sol", False, None)
+    assert json.loads(capsys.readouterr().out)["model"] == "gpt-6.1-sol"
+    assert len(reads) == 1

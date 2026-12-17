@@ -126,16 +126,27 @@ def _backend_factory(name: str, **kwargs: Any) -> Any:
 
 
 def _first_usable_state(
-    ids: list[str], project_root: Optional[str], requirements: Any = None, *, cwd: Any = None
+    ids: list[str], project_root: Optional[str], requirements: Any = None, *,
+    model: Optional[str] = None, cheap: bool = False, cwd: Any = None,
 ) -> Any:
     """The default entry state of ``describe`` for a process caller; raises the floor.
 
     The state carries the backend selection the ranking built (``selection``),
-    so a caller dispatches on it instead of resolving the entry again. ``cwd``
-    is the directory the call will run in (a Codex model is resolved there).
+    so a caller dispatches on it instead of resolving the entry again. The
+    per-entry overrides ``model`` and ``cheap`` are applied while ranking, so
+    the selection is made once, with them. ``cwd`` is the directory the call
+    will run in (a Codex model is resolved there).
     """
+
+    def factory(name: str, **kwargs: Any) -> Any:
+        if model is not None:
+            kwargs.setdefault("model", model)
+        if cheap:
+            kwargs.setdefault("cheap", True)
+        return _backend_factory(name, **kwargs)
+
     ranking = describe(
-        ids, project_root=project_root, caller="process", backend_factory=_backend_factory,
+        ids, project_root=project_root, caller="process", backend_factory=factory,
         requirements=requirements, cwd=cwd,
     )
     assert ranking.default is not None  # describe() raises the floor otherwise

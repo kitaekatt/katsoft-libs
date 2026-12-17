@@ -535,10 +535,13 @@ def _cmd_resolve(
     """
     if requirements is not None and not declared:
         raise ValueError("--requirements needs --models: it filters a declaration")
-    state = _first_usable_state(declared, project_root, requirements) if declared else None
+    state = (
+        _first_usable_state(declared, project_root, requirements, model=model, cheap=cheap)
+        if declared else None
+    )
     selection = getattr(state, "selection", None)
-    if selection is None or model or cheap:
-        # No ranked selection to reuse, or a per-entry override that selects another model.
+    if selection is None:
+        # No declaration: the default endpoint, with the same overrides.
         selection = create_backend(
             state.id if state is not None else None, model=model, cheap=cheap, project_root=project_root
         )
