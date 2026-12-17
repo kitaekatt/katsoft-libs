@@ -1014,7 +1014,7 @@ def cli(home, tmp_path, monkeypatch, probes, capsys):
     # Every registry id resolves; one a test does not script fails loudly if called.
     backends = {name: Scripted("openrouter", []) for name in ("door", "m1", "m2", "cloud", "solo")}
 
-    def create_backend(endpoint=None, *, model=None, cheap=False, project_root=None):
+    def create_backend(endpoint=None, *, model=None, cheap=False, project_root=None, cwd=None):
         name = endpoint or "door"
         return BackendSelection(endpoint=name, kind=TRANSPORT_KIND, backend=backends[name],
                                 model=model or f"{name}-model")

@@ -700,10 +700,15 @@ def _pace(fresh: Optional[Budget]) -> "tuple[Optional[float], str]":
     return effective / fresh.window_remaining, ""
 
 
-def _call_factory(factory: Callable[..., Any], name: str, project_root: Optional[str]) -> Any:
-    if project_root is None:
-        return factory(name)
-    return factory(name, project_root=project_root)
+def _call_factory(
+    factory: Callable[..., Any], name: str, project_root: Optional[str], cwd: Optional[Path] = None
+) -> Any:
+    kwargs: Dict[str, Any] = {}
+    if project_root is not None:
+        kwargs["project_root"] = project_root
+    if cwd is not None:
+        kwargs["cwd"] = cwd
+    return factory(name, **kwargs)
 
 
 def _armed_call(
@@ -822,6 +827,7 @@ def describe(
     discovery: bool = False,
     harness_auth: Optional[Mapping[str, Any]] = None,
     exclude_groups: Iterable[str] = (),
+    cwd: Optional[str | Path] = None,
 ) -> Ranking:
     """Classify, filter, apply user overrides, and default a declaration.
 
@@ -907,6 +913,11 @@ def describe(
     and its members as one block, so the order is the front door, its members
     in ``routing.order``, then the next declared entry.
 
+    ``cwd`` is the directory the selected entry's calls will run in; it is
+    passed to ``backend_factory`` (and the default factory), so a Codex entry's
+    model is resolved against the catalogue read there. None: the current
+    directory.
+
     ``exclude_groups`` names front-door entries that reported their whole group
     failed (:data:`FALLTHROUGH_GROUP_EXHAUSTED`): every member of each one's
     group -- expanded or declared -- is ruled out like ``exclude``, with the
@@ -945,6 +956,7 @@ def describe(
             auth = _LazyHarnessAuth(Path(project_root or Path.cwd()).resolve())
     declared = _model_declaration().parse(names)
     root = str(project_root) if project_root is not None else None
+    where = Path(cwd) if cwd is not None else None
     injected = entries is not None
     if entries is None:
         from llm_kit.registry.models import discover_model_entries  # noqa: PLC0415
@@ -1020,7 +1032,7 @@ def describe(
         selection = None
         if backend_factory is not None:
             try:
-                selection = _call_factory(backend_factory, name, root)
+                selection = _call_factory(backend_factory, name, root, where)
             except (EndpointResolveError, EndpointRegistryError) as exc:
                 settle(DISPOSITION_UNROUTABLE if merged is not None else DISPOSITION_UNRESOLVED, str(exc))
                 return
@@ -1034,7 +1046,7 @@ def describe(
             from llm_kit.dispatch.factory import create_backend  # noqa: PLC0415
 
             try:
-                selection = _call_factory(create_backend, name, root)
+                selection = _call_factory(create_backend, name, root, where)
             except (EndpointResolveError, EndpointRegistryError) as exc:
                 settle(DISPOSITION_UNRESOLVED, str(exc))
                 return
@@ -1666,13 +1678,14 @@ def run(
     if skill_context is not None:
         requirements = merge_requirements(requirements, skill_context_requirements(skill_context))
     root = str(project_root) if project_root is not None else None
+    call_cwd = getattr(request.options, "cwd", None)
     if backend_factory is None:
         from llm_kit.dispatch.factory import create_backend as backend_factory  # noqa: PLC0415
     reselector = Reselector(
         names, exclude=exclude, reachability_cache=reachability_cache,
         project_root=root, caller=CALLER_PROCESS, requirements=requirements,
         capabilities=capabilities, backend_factory=backend_factory, entries=entries,
-        **allow_kwargs,
+        cwd=call_cwd, **allow_kwargs,
     )
     excluded: set = set()  # every entry that halted or failed to launch in this run
     exhausted_doors: set = set()  # front doors that reported their whole group failed
@@ -1713,7 +1726,10 @@ def run(
         number = len(attempts) + 1
         # The ranking resolved the chosen entry already (one catalogue read per
         # selection); a ranking built without a factory did not.
-        selection = chosen.selection if chosen.selection is not None else _call_factory(backend_factory, chosen.id, root)
+        selection = (
+            chosen.selection if chosen.selection is not None
+            else _call_factory(backend_factory, chosen.id, root, call_cwd)
+        )
         options = request.options or BackendOptions()
         if options.effort is None and getattr(selection, "effort", None):
             options = replace(options, effort=selection.effort)

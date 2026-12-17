@@ -431,7 +431,9 @@ def _lane_factory(name: str, **kwargs: Any) -> Any:
         raise _SeamResolveError(str(exc)) from exc
 
 
-def _lane_route(model: str, project_root: Optional[str]) -> "tuple[Any, Reselector]":
+def _lane_route(
+    model: str, project_root: Optional[str], cwd: Optional[Path] = None
+) -> "tuple[Any, Reselector]":
     """Run the lane's one id through ``describe`` for a process caller.
 
     The lane names ONE id; the review skill owns choosing among a
@@ -440,10 +442,12 @@ def _lane_route(model: str, project_root: Optional[str]) -> "tuple[Any, Reselect
     before any prompt is built, with the floor's itemised disposition. A
     front-door id expands into its group's members (R39), so its first usable
     endpoint may be a member. Returns that entry and the ``Reselector`` the
-    lane falls through with (R40, R41).
+    lane falls through with (R40, R41). ``cwd`` is the directory the lane's
+    calls run in, where a Codex entry's model is resolved.
     """
     reselector = Reselector(
         [model], project_root=project_root, caller="process", backend_factory=_lane_factory,
+        cwd=cwd,
     )
     try:
         ranking = reselector.ranking()
@@ -470,7 +474,8 @@ class _UnfitEndpoint(Exception):
 
 
 def _lane_selection(
-    lane: str, model: str, effort: str, endpoint: Any, project_root: Optional[str]
+    lane: str, model: str, effort: str, endpoint: Any, project_root: Optional[str],
+    cwd: Optional[Path] = None,
 ) -> Any:
     """Check the backend for ``endpoint`` (an entry state, or an id); refusals raise ``LaneConfigError``.
 
@@ -482,7 +487,7 @@ def _lane_selection(
     name = endpoint if isinstance(endpoint, str) else endpoint.id
     try:
         if selection is None:
-            selection = create_backend(name, project_root=project_root)
+            selection = create_backend(name, project_root=project_root, cwd=cwd)
     except EndpointResolveError as exc:
         raise LaneConfigError(
             f"model {model!r} is neither an Agent-tool alias nor a known "
@@ -568,13 +573,14 @@ def run_lane(
     check_lane_dispatchable(lane, model)
     if sandbox != "read-only":
         raise ValueError("review lanes support only the read-only sandbox")
-    current, reselector = _lane_route(model, project_root)
+    lane_cwd = _cwd_for(lane, project_root)
+    current, reselector = _lane_route(model, project_root, lane_cwd)
     # The lane's own id is checked loudly, as it always was. A front-door
     # group member standing in for it (the front door is down) is checked when
     # it is called, and skipped when it cannot serve the lane.
     selection: Any = None
     if current.via is None:
-        selection = _lane_selection(lane, model, effort, current, project_root)
+        selection = _lane_selection(lane, model, effort, current, project_root, lane_cwd)
 
     system = LANE_PROMPTS[lane].system
     user = build_user_message(
@@ -597,7 +603,7 @@ def run_lane(
         timeout_s=timeout_s,
         effort=effort,
         allowed_tools=_allowed_tools_for(lane),
-        cwd=_cwd_for(lane, project_root),
+        cwd=lane_cwd,
         log_prefix=f"[review:{lane}]",
     )
 
@@ -629,7 +635,7 @@ def run_lane(
             # Reached only by falling through from a busy or unreachable
             # endpoint: one this lane cannot use is skipped, not fatal.
             try:
-                chosen = _lane_selection(lane, model, effort, entry, project_root)
+                chosen = _lane_selection(lane, model, effort, entry, project_root, lane_cwd)
                 _check_window(chosen, estimate, max_output_tokens, project_root)
             except (LaneConfigError, LaneRunError) as exc:
                 raise _UnfitEndpoint(str(exc)) from exc

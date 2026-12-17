@@ -149,7 +149,9 @@ def _request_from_flags(args: argparse.Namespace) -> "tuple[str, str, Any, Backe
     requirements = _load_requirements(args.requirements)
     if requirements is not None and not declared:
         raise ValueError("--requirements needs --models: it filters a declaration")
-    state = _first_usable_state(declared, args.project_root, requirements) if declared else None
+    state = (
+        _first_usable_state(declared, args.project_root, requirements, cwd=args.cwd) if declared else None
+    )
     selection = getattr(state, "selection", None)
     if selection is None or args.model or flag("cheap"):
         # No ranked selection to reuse, or a per-entry override that selects another model.
@@ -158,6 +160,7 @@ def _request_from_flags(args: argparse.Namespace) -> "tuple[str, str, Any, Backe
             model=args.model,
             cheap=flag("cheap"),
             project_root=args.project_root,
+            cwd=args.cwd,
         )
     options = BackendOptions(
         max_tokens=flag("max_tokens"),

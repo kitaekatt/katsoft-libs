@@ -400,8 +400,21 @@ def invoke(
             ) from None
         except EndpointRegistryError as exc:
             raise InvokeRefusal(KIND_CONFIGURATION, str(exc)) from None
+    # A workspace call runs in its confined working directory, so the selection
+    # resolves its model there (Codex reads configuration from that directory).
+    # A working directory that cannot be confined is refused at step 5, after
+    # the configuration refusals, as before.
+    workdir: Optional[Path] = None
+    path_refusal: Optional[InvokeRefusal] = None
+    if request.mode == MODE_WORKSPACE:
+        try:
+            workdir = _confine_directory(root, request.working_dir or "")
+        except InvokeRefusal as exc:
+            path_refusal = exc
     try:
-        extra = {"connection": connection} if connection is not None else {}
+        extra: Dict[str, Any] = {"connection": connection} if connection is not None else {}
+        if workdir is not None:
+            extra["cwd"] = workdir
         selection = backend_factory(row["endpoint"], model=wire_model, project_root=str(root), **extra)
     except (EndpointResolveError, ModelResolveError, EndpointRegistryError) as exc:
         raise InvokeRefusal(KIND_CONFIGURATION, str(exc)) from None
@@ -486,9 +499,9 @@ def invoke(
         options = replace(options, timeout_s=request.timeout_s)
     if request.max_retries is not None:
         options = replace(options, max_retries=request.max_retries)
-    workdir: Optional[Path] = None
-    if request.mode == MODE_WORKSPACE:
-        workdir = _confine_directory(root, request.working_dir or "")
+    if path_refusal is not None:
+        raise path_refusal
+    if workdir is not None:
         options = replace(options, cwd=workdir)
     image_root = workdir or root
     image_paths = tuple(str(_confine_regular_file(image_root, name)) for name in request.images)

@@ -129,10 +129,10 @@ class MockBackendFactory:
         return self.mock.calls
 
     def __call__(self, endpoint: Optional[str] = None, *, model: Optional[str] = None, cheap: bool = False,
-                 project_root: Any = None) -> Any:
+                 project_root: Any = None, cwd: Any = None) -> Any:
         from llm_kit.dispatch import factory  # noqa: PLC0415
 
-        real = factory.create_backend(endpoint, model=model, cheap=cheap, project_root=project_root)
+        real = factory.create_backend(endpoint, model=model, cheap=cheap, project_root=project_root, cwd=cwd)
         backend = MockCompletionBackend(mock=self.mock, name=real.backend.name, capabilities=real.capabilities,
                                         real=real.backend, cost_usd=self.cost_usd)
         return dataclasses.replace(real, backend=backend)

@@ -48,7 +48,7 @@ from typing import Any, Callable, ClassVar, Dict, Mapping, Optional
 
 from llm_kit.registry import conserve
 from llm_kit.registry.effort import HarnessAdapterError
-from llm_kit.registry.model_family import CatalogSnapshot, ModelResolutionError
+from llm_kit.registry.model_family import REASON_CATALOG_UNVERIFIED, CatalogSnapshot, ModelResolutionError
 from . import codex_catalog, codex_command, usage_sources
 from llm_kit.completion import halt
 from .claude_runner import run_cli_streaming
@@ -629,8 +629,21 @@ class CodexCliBackend:
         return check_applied_controls(self.capabilities, applied)
 
     def _snapshot(self, root: Path, *, log_prefix: str) -> CatalogSnapshot:
-        """The bound catalogue snapshot, else one read in ``root`` with this backend's CLI and runner."""
+        """The bound catalogue snapshot, else one read in ``root`` with this backend's CLI and runner.
+
+        A bound snapshot read in another directory is refused
+        (``catalog-unverified``): Codex reads its configuration from the
+        directory it runs in, so the selection does not hold for this call.
+        """
         if self.catalog is not None:
+            read_in = self.catalog.cwd
+            if read_in is not None and Path(read_in).resolve() != Path(root).resolve():
+                raise ModelResolutionError(
+                    REASON_CATALOG_UNVERIFIED,
+                    f"{self.name}: the model was selected against the Codex catalogue read in "
+                    f"{read_in}, but this call runs in {root}; select it for the directory the "
+                    "call runs in (pass that cwd to the selection); nothing was dispatched",
+                )
             return self.catalog
         return codex_catalog.read_codex_catalog(
             root, argv_prefix=self.argv_prefix, runner=self.runner, log_prefix=log_prefix

@@ -52,7 +52,7 @@ HARNESS_BACKENDS: Dict[str, str] = {
     "opencode": BACKEND_OPENCODE_CLI,
 }
 
-_Key = Tuple[Optional[str], Optional[str], bool, Optional[str]]
+_Key = Tuple[Optional[str], Optional[str], bool, Optional[str], Optional[Path]]
 
 
 class EndpointResolver:
@@ -94,18 +94,21 @@ class EndpointResolver:
         model: Optional[str] = None,
         cheap: bool = False,
         project_root: Optional[str | Path] = None,
+        cwd: Optional[str | Path] = None,
     ) -> BackendSelection:
         root = str(project_root) if project_root is not None else None
-        key: _Key = (endpoint, model, cheap, root)
+        where = Path(cwd) if cwd is not None else None
+        key: _Key = (endpoint, model, cheap, root, where)
         cached = self._memo.get(key)
         if cached is not None:
             return cached
-        selection = self._resolve(endpoint, model=model, cheap=cheap, root=root)
+        selection = self._resolve(endpoint, model=model, cheap=cheap, root=root, cwd=where)
         self._memo[key] = selection
         return selection
 
     def _resolve(
-        self, endpoint: Optional[str], *, model: Optional[str], cheap: bool, root: Optional[str]
+        self, endpoint: Optional[str], *, model: Optional[str], cheap: bool, root: Optional[str],
+        cwd: Optional[Path] = None,
     ) -> BackendSelection:
         config = load_model_config(project_root=root)
         name = endpoint or default_endpoint_name(config)
@@ -122,7 +125,7 @@ class EndpointResolver:
                     BackendSpec(backend=HARNESS_BACKENDS[harness], catalog=snapshot)
                 )
 
-            return harness_selection(name, entry, model=model, project_root=root, build=build)
+            return harness_selection(name, entry, model=model, project_root=root, build=build, cwd=cwd)
 
         resolved = resolve_endpoint(name, config=config, project_root=root)
         selected_model = resolve_model(

@@ -273,7 +273,7 @@ def review_lane(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         endpoint="claude-ep", kind="harness", backend=ClaudeCliBackend(runner=runner, executable="claude"),
         model="m", capabilities=CLAUDE_CAPABILITIES,
     )
-    monkeypatch.setattr(module, "_lane_route", lambda model, root: (SimpleNamespace(id="claude-ep", via=None), None))
+    monkeypatch.setattr(module, "_lane_route", lambda model, root, cwd=None: (SimpleNamespace(id="claude-ep", via=None), None))
     monkeypatch.setattr(module, "_lane_selection", lambda *_a, **_kw: selection)
     monkeypatch.setattr(module, "_check_window", lambda *_a, **_kw: None)
     monkeypatch.setattr(module, "call_with_fallthrough", lambda _reselector, call, *, first, **_kw: call(first))
@@ -331,7 +331,7 @@ def test_a_codex_review_lane_uses_read_only_without_a_network_flag(review_lane, 
     monkeypatch.setenv("CODEX_HOME", str(review_lane.root / ".codex"))
     monkeypatch.setattr(
         review_lane.module, "_lane_route",
-        lambda model, root: (SimpleNamespace(id="codex-ep", via=None), None),
+        lambda model, root, cwd=None: (SimpleNamespace(id="codex-ep", via=None), None),
     )
     monkeypatch.setattr(review_lane.module, "_lane_selection", lambda *_a, **_kw: selection)
     monkeypatch.setattr(review_lane.module, "_check_window", lambda *_a, **_kw: None)

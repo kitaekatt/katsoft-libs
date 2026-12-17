@@ -80,10 +80,13 @@ def harness_selection(
     model: Optional[str],
     project_root: Optional[str],
     build: "Callable[[str, Optional[ResolvedModel]], LLMBackend]",
+    cwd: Optional[str | Path] = None,
 ) -> BackendSelection:
     """The selection for harness ``entry``: its model resolved once, its backend bound to it.
 
-    ``model`` is an explicit exact id that replaces the entry's own selector.
+    ``model`` is an explicit exact id that replaces the entry's own selector;
+    ``cwd`` the directory the selection's calls run in, where a Codex catalogue
+    is read (default: the current directory).
     ``build(harness, resolved)`` constructs the backend (a codex backend is bound
     to ``resolved.snapshot``). Shared by :func:`create_backend` and
     :class:`~llm_kit.dispatch.endpoint_resolver.EndpointResolver`. Raises
@@ -97,7 +100,9 @@ def harness_selection(
         raise EndpointResolveError(
             f"endpoint '{name}' uses unsupported harness '{entry.harness}'"
         )
-    resolved = resolve_harness_model(entry, model=model, project_root=project_root)
+    resolved = resolve_harness_model(
+        entry, model=model, project_root=project_root, cwd=Path(cwd) if cwd is not None else None
+    )
     backend = build(harness, resolved)
     return BackendSelection(
         endpoint=name,
@@ -125,6 +130,7 @@ def create_backend(
     cheap: bool = False,
     project_root: Optional[str | Path] = None,
     connection: Optional[Mapping[str, Any]] = None,
+    cwd: Optional[str | Path] = None,
 ) -> BackendSelection:
     """Create the backend selected by a configured transport or harness entry.
 
@@ -138,6 +144,10 @@ def create_backend(
     this machine does not know) selects an OpenAI-compatible transport on that
     connection instead of looking ``endpoint`` up: ``model`` is required and is
     sent as given. Raises ``EndpointResolveError`` when ``model`` is missing.
+
+    ``cwd`` is the directory the selection's calls will run in: a Codex entry's
+    model is resolved against the catalogue read there (default: the current
+    directory), and its backend refuses a call in another directory.
     """
     root = str(project_root) if project_root is not None else None
     if connection is not None:
@@ -158,7 +168,7 @@ def create_backend(
     entry = _harness_entry(name, config=config, project_root=root)
     if entry is not None and entry.kind == HARNESS_KIND:
         return harness_selection(
-            name, entry, model=model, project_root=root, build=_default_harness_backend
+            name, entry, model=model, project_root=root, build=_default_harness_backend, cwd=cwd
         )
 
     resolved = resolve_endpoint(name, config=config, project_root=root)

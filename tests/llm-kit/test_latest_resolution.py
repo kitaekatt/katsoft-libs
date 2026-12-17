@@ -73,7 +73,7 @@ def test_a_new_release_changes_the_model_and_not_the_shipped_config(monkeypatch)
 
 def test_one_selection_reads_one_catalogue_and_dispatches_on_it(monkeypatch, tmp_path):
     reads = fx.stub_catalog(monkeypatch)
-    selection = create_backend("sol")
+    selection = create_backend("sol", cwd=tmp_path)
     runner = _Runner()
     backend = dataclasses.replace(selection.backend, runner=runner, argv_prefix=("codex",))
     backend.complete("s", "u", model=selection.model, options=BackendOptions(effort="ultra", cwd=tmp_path))
@@ -239,3 +239,32 @@ def test_build_argv_sends_the_resolved_effort_and_refuses_another_entrys_resolut
                         model_family="sol")
     with pytest.raises(HarnessAdapterError, match="entry 'l'"):
         adapter.build_argv(sol, tmp_path, prompt="p", resolved=resolved)
+
+
+# --- the catalogue is read where the call runs ---------------------------------------------
+
+
+def test_a_selection_reads_the_catalogue_in_the_call_directory_not_the_project_root(monkeypatch, tmp_path):
+    reads = fx.stub_catalog(monkeypatch)
+    project, work = tmp_path / "project", tmp_path / "work"
+    project.mkdir()
+    work.mkdir()
+    create_backend("sol", project_root=str(project))
+    assert reads == [Path.cwd()]  # where a call that names no directory runs
+    create_backend("sol", project_root=str(project), cwd=work)
+    declaration.describe(["sol"], project_root=str(project), caller="process",
+                         backend_factory=create_backend, cwd=work)
+    assert reads[1:] == [work, work]
+
+
+def test_a_codex_backend_refuses_a_selection_made_for_another_directory(monkeypatch, tmp_path):
+    fx.stub_catalog(monkeypatch)
+    here, there = tmp_path / "here", tmp_path / "there"
+    here.mkdir()
+    there.mkdir()
+    selection = create_backend("sol", cwd=here)
+    runner = _Runner()
+    backend = dataclasses.replace(selection.backend, runner=runner, argv_prefix=("codex",))
+    with pytest.raises(ModelResolutionError, match="this call runs in") as caught:
+        backend.complete("s", "u", model=selection.model, options=BackendOptions(cwd=there))
+    assert caught.value.reason == "catalog-unverified" and runner.calls == []

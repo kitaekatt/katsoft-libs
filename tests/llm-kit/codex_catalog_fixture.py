@@ -7,6 +7,7 @@ test data, not a statement about any real catalogue.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -132,7 +133,8 @@ def stub_catalog(monkeypatch: Any, *slugs: str) -> list:
     """Serve :func:`snapshot` (plus ``slugs``) from every catalogue read; returns the read cwds.
 
     Patches :func:`llm_kit.adapters.codex_catalog.read_codex_catalog`, the one
-    reader the backend, the adapter and model resolution call.
+    reader the backend, the adapter and model resolution call. Each snapshot
+    records the directory it was read in, as the real reader's does.
     """
     from llm_kit.adapters import codex_catalog
 
@@ -140,7 +142,7 @@ def stub_catalog(monkeypatch: Any, *slugs: str) -> list:
 
     def read(cwd: Any, **kwargs: Any) -> Any:
         reads.append(Path(cwd))
-        return snapshot(extra_models(*slugs))
+        return dataclasses.replace(snapshot(extra_models(*slugs)), cwd=Path(cwd))
 
     monkeypatch.setattr(codex_catalog, "read_codex_catalog", read)
     return reads

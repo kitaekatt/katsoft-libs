@@ -61,9 +61,11 @@ def resolve_model(
     override it); :func:`resolve_entry` adds the effort check. ``entry`` is an
     entry or an entry id (looked up with discovery in ``project_root``);
     ``model`` an explicit exact id that replaces the entry's own selector.
-    ``cwd`` and ``env`` are the dispatch working directory (default:
-    ``project_root``, else the current directory) and environment in which the
-    Codex catalogue is read; ``reader`` replaces the catalogue reader.
+    ``cwd`` and ``env`` are the working directory and environment the call will
+    run in, where the Codex catalogue is read (default: the current directory,
+    where a Codex call that names no directory runs; never ``project_root``,
+    since Codex reads its configuration from the directory it runs in);
+    ``reader`` replaces the catalogue reader.
 
     Raises ``EndpointResolveError`` for an unknown id or a non-harness entry and
     :class:`~llm_kit.registry.model_family.ModelResolutionError` when a Codex
@@ -78,7 +80,7 @@ def resolve_model(
         if not selected:
             raise EndpointResolveError(f"entry '{found.id}' has no model")
         return ResolvedModel(entry_id=found.id, harness=harness, model=selected)
-    where = cwd if cwd is not None else Path(project_root) if project_root else Path.cwd()
+    where = Path(cwd) if cwd is not None else Path.cwd()
     snapshot = (reader or codex_catalog.read_codex_catalog)(where, env=env)
     if model is not None:
         return resolve_in_snapshot(snapshot, entry_id=found.id, model=model)
