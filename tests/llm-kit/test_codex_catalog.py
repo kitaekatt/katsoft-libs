@@ -1,0 +1,102 @@
+"""The Codex catalogue reader (llm_kit.adapters.codex_catalog) with a fake CLI.
+
+Run: uv run --extra dev pytest tests/llm-kit/test_codex_catalog.py
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+import codex_catalog_fixture as fx
+from llm_kit.adapters import codex_command
+from llm_kit.adapters import codex_catalog as cc
+from llm_kit.registry.model_family import ModelResolutionError
+
+
+def _read(tmp_path, fake, **kwargs):
+    env = {"CODEX_HOME": str(tmp_path / "home"), "MARK": "dispatch-env"}
+    return cc.read_codex_catalog(tmp_path / "work", argv_prefix=["codex"], runner=fake, env=env, now=fx.NOW, **kwargs)
+
+
+def test_reads_one_verified_snapshot_in_the_dispatch_cwd_and_environment(tmp_path):
+    fx.write_cache(tmp_path / "home", fx.cache())
+    fake = fx.FakeCodex()
+    snap = _read(tmp_path, fake)
+    assert [c["argv"] for c in fake.calls] == [["codex", "--version"], ["codex", "debug", "models"]]
+    assert all(c["cwd"] == tmp_path / "work" for c in fake.calls)
+    assert all(c["env"]["MARK"] == "dispatch-env" for c in fake.calls)
+    assert snap.codex_home == tmp_path / "home" and snap.client_version == fx.CLI_VERSION
+    assert snap.get("gpt-6.2-sol") is not None
+
+
+def test_codex_home_defaults_to_dot_codex(monkeypatch, tmp_path):
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    assert cc.codex_home() == tmp_path / ".codex"
+    assert cc.codex_home({"CODEX_HOME": "/x"}) == Path("/x")
+
+
+def test_the_configured_executable_is_used(monkeypatch, tmp_path):
+    monkeypatch.setattr(codex_command, "resolve_codex_cli", lambda: ("/opt/codex",))
+    fx.write_cache(tmp_path / "home", fx.cache())
+    fake = fx.FakeCodex()
+    cc.read_codex_catalog(tmp_path, runner=fake, env={"CODEX_HOME": str(tmp_path / "home")}, now=fx.NOW)
+    assert fake.calls[0]["argv"][0] == "/opt/codex"
+
+
+def test_a_missing_cli_is_harness_unavailable(monkeypatch, tmp_path):
+    monkeypatch.setattr(codex_command, "resolve_codex_cli", lambda: None)
+    with pytest.raises(ModelResolutionError, match="LLM_KIT_CODEX_EXECUTABLE") as caught:
+        cc.read_codex_catalog(tmp_path, runner=fx.FakeCodex(), env={}, now=fx.NOW)
+    assert caught.value.reason == "harness-unavailable"
+
+
+def test_no_cache_means_bundled_fallback(tmp_path):
+    with pytest.raises(ModelResolutionError, match="bundled") as caught:
+        _read(tmp_path, fx.FakeCodex())
+    assert caught.value.reason == "catalog-unverified"
+
+
+def test_a_failed_or_unparseable_command_is_unreadable(tmp_path):
+    fx.write_cache(tmp_path / "home", fx.cache())
+    with pytest.raises(ModelResolutionError, match="exit 1") as caught:
+        _read(tmp_path, fx.FakeCodex(returncode=1))
+    assert caught.value.reason == "catalog-unreadable"
+    with pytest.raises(ModelResolutionError, match="no JSON") as caught:
+        _read(tmp_path, fx.FakeCodex(stdout="not json"))
+    assert caught.value.reason == "catalog-unreadable"
+
+
+def test_an_identity_race_during_the_read_is_refused(tmp_path):
+    home = tmp_path / "home"
+    fx.write_cache(home, fx.cache())
+
+    def other_account_rewrites(_index):
+        fx.write_cache(home, fx.cache(fx.remote_models()[:2], identity="id-b"))
+
+    with pytest.raises(ModelResolutionError, match="another Codex account") as caught:
+        _read(tmp_path, fx.FakeCodex(on_models=other_account_rewrites))
+    assert caught.value.reason == "catalog-unverified"
+
+
+def test_a_stale_cache_is_refused(tmp_path):
+    from datetime import timedelta
+
+    fx.write_cache(tmp_path / "home", fx.cache(fetched_at=fx.NOW - timedelta(hours=1)))
+    with pytest.raises(ModelResolutionError) as caught:
+        _read(tmp_path, fx.FakeCodex())
+    assert caught.value.reason == "catalog-stale"
+
+
+def test_a_corrupt_cache_is_unreadable(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "models_cache.json").write_text("{", encoding="utf-8")
+    with pytest.raises(ModelResolutionError) as caught:
+        _read(tmp_path, fx.FakeCodex())
+    assert caught.value.reason == "catalog-unreadable"
+    (home / "models_cache.json").write_text(json.dumps([1]), encoding="utf-8")
+    with pytest.raises(ModelResolutionError):
+        _read(tmp_path, fx.FakeCodex())
