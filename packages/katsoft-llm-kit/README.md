@@ -160,14 +160,14 @@ models:
 
 Harness fields apply first. Model fields replace them individually.
 Disabled entries receive no probe and cannot be the default.
-`reserve` is a number from 0 to 100 (default 0): the percent of every usage window kept back for you.
-A paced entry's remaining share in each window (five-hour, weekly, per-model) is reduced by that many points before pace and usability are computed.
+`reserve` is a number from 0 to 100 (default 0): a preference threshold for each usage window.
+A paced entry's remaining share in each window (five-hour, weekly, per-model) is reduced by that many points when pace is computed.
 The window closest to running out after the reserve binds.
-At 0 nothing changes. At 100 a paced entry is never usable. Unpaced entries ignore it.
-An entry the reserve empties is not usable and renders as `reserved: 40% held, 35% left`; otherwise the display shows both numbers, for example `80% left (40% reserved), 65% of window   pace 62%`.
-If a reserved Claude entry and an unreserved Codex entry both sit at 100% of a fresh window, Claude reads as 60% effective (pace 60%) and Codex ranks first.
+At 0 nothing changes. At 100, a paced entry with positive quota remains usable but ranks last. Unpaced entries ignore it.
+An entry at or below its reserve renders as `20% left, below 40% reserve: preferred last`; above the reserve, the display shows both numbers, for example `80% left (40% reserved), 65% of window   pace 62%`.
+Only an actually empty pool is out of quota. A reserve-held Claude entry ranks after usable entries outside their reserve, but becomes the default when it is the only usable entry.
 Reachability, caller exclusions, capability requirements, consent and observed dispatch halts still apply.
-Consult seats keep relation precedence and tier order; a seat the reserve empties moves to `out_of_quota` with the reason.
+Consult seats keep relation precedence; a positive-balance seat at or below its reserve ranks after other usable seats of the same relation. Only an actually empty pool moves to `out_of_quota`.
 Unknown keys (the removed `reset_mode` included), non-mapping scopes, duplicate keys, a non-boolean `disabled` and a `reserve` outside 0 to 100 raise an error that names the file and field.
 Projects cannot supply this user policy.
 

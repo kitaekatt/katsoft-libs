@@ -208,10 +208,10 @@ def _read_claude_windows(
 
 
 def _remaining_text(budget: Budget, name: str) -> str:
-    """One phrase for a window's remaining share, naming a reserve when one applies."""
+    """One phrase for a window's remaining share and reserve preference."""
     left = f"{(budget.remaining or 0.0) * 100:.0f}%"
     if budget.held_by_reserve:
-        return f"reserved: {budget.reserve:g}% held, {left} left of {name}"
+        return f"{left} left of {name} (below {budget.reserve:g}% reserve: preferred last)"
     if budget.reserve:
         return f"{left} of {name} remaining ({budget.reserve:g}% reserved)"
     return f"{left} of {name} remaining"
@@ -337,13 +337,12 @@ def _verdict(
             detail=f"window '{pool}' already reset at {int(resets_at)}; reading is from a dead window",
         )
     window_remaining = max(0.0, min(1.0, seconds_left / window_seconds))
-    if remaining <= 0.0 or remaining - held <= 0.0:
-        # Checked BEFORE the pacing test: an empty pool is behind pace by
-        # definition, and reporting it as merely under-quota would leave a
-        # model in selection that cannot answer a call. A pool the reserve
-        # alone empties is held the same way.
+    if remaining <= 0.0:
+        # Only a pool with no actual quota is unavailable. The reserve is a
+        # preference: it may rank this entry last, but cannot remove a call
+        # that still has quota from selection.
         status = STATUS_OUT_OF_QUOTA
-    elif remaining - held + _PACE_EPSILON < window_remaining:
+    elif remaining - held <= 0.0 or remaining - held + _PACE_EPSILON < window_remaining:
         status = STATUS_UNDER_QUOTA
     else:
         status = STATUS_AVAILABLE

@@ -1,4 +1,4 @@
-"""Usage reserve: a user-held share of every window. Run: uv run --extra dev pytest tests/llm-kit/test_usage_reserve.py.
+"""Usage reserve preference across every window. Run: uv run --extra dev pytest tests/llm-kit/test_usage_reserve.py.
 
 Triggers: changes to the ``reserve`` override, window pacing, declaration ranking,
 seat discovery, or the pinned verdict cache.
@@ -107,12 +107,12 @@ def test_effective_left_decides_status_and_keeps_actual_remaining():
     assert not reading.held_by_reserve and reading.to_json()["reserve"] == 40
 
 
-def test_reserve_holding_all_remaining_quota_is_out_of_quota_and_says_so():
+def test_reserve_holding_all_remaining_quota_stays_usable_and_says_so():
     host(weekly(65, .5))
     reading = usage_sources.read_claude_pool(spec_with(40), now=NOW)
-    assert reading.status == STATUS_OUT_OF_QUOTA and reading.held_by_reserve
+    assert reading.status == STATUS_UNDER_QUOTA and reading.usable and reading.held_by_reserve
     assert reading.remaining == pytest.approx(.35) and reading.effective_remaining == 0
-    assert "reserved: 40% held, 35% left" in reading.detail
+    assert "below 40% reserve: preferred last" in reading.detail
 
 
 def test_a_truly_empty_pool_is_not_called_held_by_the_reserve():
@@ -124,7 +124,7 @@ def test_a_truly_empty_pool_is_not_called_held_by_the_reserve():
 def test_reserve_100_holds_everything():
     host(weekly(0, 1.0), five_hour(0, 1.0))
     reading = usage_sources.read_claude_pool(spec_with(100), now=NOW)
-    assert reading.status == STATUS_OUT_OF_QUOTA and reading.held_by_reserve
+    assert reading.status == STATUS_UNDER_QUOTA and reading.usable and reading.held_by_reserve
 
 
 def test_the_binding_window_is_the_one_closest_to_running_out_after_the_reserve():
@@ -138,10 +138,10 @@ def test_the_binding_window_is_the_one_closest_to_running_out_after_the_reserve(
     assert reserved.remaining == pytest.approx(.5) and "five_hour" in reserved.detail
 
 
-def test_one_window_held_by_the_reserve_holds_the_entry():
+def test_one_window_held_by_the_reserve_keeps_the_entry_usable():
     host(five_hour(10, .9), weekly(70, .5))  # weekly 30% left; reserve 40 holds it
     reading = usage_sources.read_claude_pool(spec_with(40), now=NOW)
-    assert reading.status == STATUS_OUT_OF_QUOTA and reading.held_by_reserve
+    assert reading.status == STATUS_UNDER_QUOTA and reading.usable and reading.held_by_reserve
     assert "seven_day" in reading.detail
 
 
@@ -158,7 +158,7 @@ def test_codex_window_loses_the_reserve_too(tmp_path):
     assert reading.remaining == pytest.approx(.8) and reading.status == STATUS_UNDER_QUOTA
     write_codex(tmp_path, 65, .5, NOW)
     held = usage_sources.read_codex_pool(spec_with(40), now=NOW)
-    assert held.held_by_reserve and "reserved: 40% held, 35% left" in held.detail
+    assert held.held_by_reserve and "below 40% reserve: preferred last" in held.detail
 
 
 # --- declaration ranking ----------------------------------------------------------
@@ -234,30 +234,56 @@ def test_a_window_about_to_reset_still_frees_quota_the_reserve_does_not_hold(tmp
     assert ranking.default.id == "claude-e"
 
 
-def test_reserve_100_makes_the_entry_never_usable(tmp_path, policy):
-    fresh_windows(tmp_path)
-    policy(harnesses={"claude": {"reserve": 100}})
+def test_reserved_entry_ranks_after_an_unreserved_usable_entry(tmp_path, policy):
+    now = time.time()
+    host(weekly(80, .65, now))  # 20% left, below Claude's 40% reserve
+    write_codex(tmp_path, 0, 1.0, now)
+    policy(harnesses={"claude": {"reserve": 40}})
     ranking = rank(["claude-e", "codex-e"])
+
+    assert [row.id for row in ranking.rendered_entries] == ["codex-e", "claude-e"]
     assert ranking.default.id == "codex-e"
-    held = next(r for r in ranking.rendered_entries if r.id == "claude-e")
-    assert not held.usable and "reserved: 100% held, 100% left" in held.status_text
-    assert held.status_text.startswith("out of quota until")
+    claude = next(row for row in ranking.rendered_entries if row.id == "claude-e")
+    assert claude.usable and claude.held_by_reserve
+    assert "20% left, below 40% reserve: preferred last" in claude.status_text
+
+
+def test_reserved_entry_is_the_usable_default_when_codex_is_out_of_quota(tmp_path, policy):
+    now = time.time()
+    host(weekly(80, .65, now))
+    write_codex(tmp_path, 100, .5, now)
+    policy(harnesses={"claude": {"reserve": 40}})
+    ranking = rank(["claude-e", "codex-e"])
+
+    assert ranking.default.id == "claude-e"
+    claude = next(row for row in ranking.rendered_entries if row.id == "claude-e")
+    assert claude.usable and claude.default and claude.held_by_reserve
+    with pytest.raises(d.NoUsableRoutingTarget):
+        rank(["codex-e"])
+
+
+def test_zero_actual_quota_remains_unusable_with_a_reserve(tmp_path, policy):
+    now = time.time()
+    host(weekly(100, .5, now))  # Actual remaining is 0%, independent of the reserve.
+    write_codex(tmp_path, 100, .5, now)
+    policy(harnesses={"claude": {"reserve": 40}})
     with pytest.raises(d.NoUsableRoutingTarget) as caught:
         rank(["claude-e"])
-    assert "reserved: 100% held" in str(caught.value)
+    assert "out-of-quota" in str(caught.value)
 
 
-def test_held_entry_renders_like_out_of_quota_with_the_reserve_note(tmp_path, policy):
+def test_held_entry_renders_as_usable_and_preferred_last(tmp_path, policy):
     now = time.time()
     host(weekly(65, .5, now))
     write_codex(tmp_path, 0, 1.0, now)
     policy(harnesses={"claude": {"reserve": 40}})
     ranking = rank(["claude-e", "codex-e"])
     held = next(r for r in ranking.rendered_entries if r.id == "claude-e")
-    assert not held.usable and "(reserved: 40% held, 35% left)" in held.status_text
+    assert held.usable and held.held_by_reserve
+    assert "35% left, below 40% reserve: preferred last" in held.status_text
     assert ranking.default.id == "codex-e"
     row = held.to_json()
-    assert row["reserve"] == 40 and row["remaining"] == pytest.approx(.35) and row["usable"] is False
+    assert row["reserve"] == 40 and row["remaining"] == pytest.approx(.35) and row["usable"] is True
 
 
 def test_unpaced_entries_ignore_the_reserve(tmp_path, policy):
@@ -295,7 +321,7 @@ def test_a_pin_is_recomputed_when_the_reserve_changes(monkeypatch):
     open_reading = ub.pinned_evaluate("e", SPEC, "claude")
     assert open_reading.status == STATUS_UNDER_QUOTA  # 35% left, 50% of window
     held = ub.pinned_evaluate("e", spec_with(40), "claude")
-    assert held.status == STATUS_OUT_OF_QUOTA and held.held_by_reserve
+    assert held.status == STATUS_UNDER_QUOTA and held.usable and held.held_by_reserve
     again = ub.pinned_evaluate("e", spec_with(40), "claude")
     assert again.held_by_reserve and again.reserve == 40
     assert not validate(formats.load_schema(formats.USAGE_VERDICTS_V1),
@@ -312,7 +338,7 @@ def test_an_observed_halt_still_blocks_an_entry_that_has_a_reserve(monkeypatch):
 
 # --- seats and CLI ------------------------------------------------------------------
 
-def test_seats_hold_a_reserved_seat_and_report_why(tmp_path, policy, monkeypatch, capsys):
+def test_seats_keep_a_reserved_seat_and_rank_it_last(tmp_path, policy, monkeypatch, capsys):
     now = time.time()
     host(weekly(65, .5, now))
     write_codex(tmp_path, 0, 1.0, now)
@@ -330,11 +356,11 @@ def test_seats_hold_a_reserved_seat_and_report_why(tmp_path, policy, monkeypatch
     monkeypatch.setattr(cli, "discover_model_entries", lambda **kw: SimpleNamespace(entries=rows))
     monkeypatch.setattr(s, "check_many", lambda items, **kw: {n: Reachability("reachable", "t", "") for n in items})
     result = s.discover_seats("self")
-    assert [row.endpoint for row in result.seats] == ["peer"]
-    assert [row.endpoint for row in result.out_of_quota] == ["top"]
-    held = result.out_of_quota[0]
+    assert [row.endpoint for row in result.seats] == ["peer", "top"]
+    assert not result.out_of_quota
+    held = result.seats[-1]
     assert held.reserve == 40 and held.budget.held_by_reserve
-    assert "reserved: 40% held, 35% left" in held.budget.detail
+    assert "below 40% reserve: preferred last" in held.budget.detail
     assert cli.run(["seats", "--self", "self"]) == 0
     text = capsys.readouterr().out
-    assert "top" in text and "reserved: 40% held, 35% left" in text and "reset available" not in text
+    assert "top" in text and "below 40% reserve: preferred last" in text and "reset available" not in text

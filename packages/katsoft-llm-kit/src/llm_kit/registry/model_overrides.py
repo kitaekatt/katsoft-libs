@@ -20,9 +20,9 @@ class ModelOverride:
     """Resolved usage policy for an entry; disabled takes precedence.
 
     ``disabled`` is a boolean (default false). ``reserve`` is the percent
-    (0-100, default 0) of every usage window held back for the user: the
-    entry's remaining share is reduced by it before pace and usability are
-    computed, so 0 changes nothing and 100 makes a paced entry never usable.
+    (0-100, default 0) of every usage window preferred for the user: the
+    entry's remaining share is reduced by it for pacing, so a usable entry at
+    or below the reserve ranks last. Only an actually empty pool is unusable.
     Construct through ModelOverrides.resolve for validated user policy.
     No I/O or errors; to_json returns the effective policy.
     """
@@ -33,9 +33,9 @@ class ModelOverride:
     def budget_usable(self, budget: Budget | None) -> bool:
         """Whether a budget permits selection under this policy.
 
-        ``None`` is unpaced and ignores the reserve. A measured budget already
-        counts the reserve in its status, so a pool the reserve empties reads
-        out of quota here. Returns bool; no errors. Reachability, consent,
+        ``None`` is unpaced and ignores the reserve. A measured budget blocks
+        only an actually empty pool; the reserve is a ranking preference.
+        Returns bool; no errors. Reachability, consent,
         requirements and caller exclusions are separate.
         """
         return not self.disabled and (budget is None or budget.usable)

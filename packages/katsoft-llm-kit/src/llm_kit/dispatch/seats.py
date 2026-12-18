@@ -62,9 +62,10 @@ class SeatSelf:
 class Seat:
     """A candidate with relation, endpoint metadata, probe and optional budget.
 
-    ``disabled`` and ``reserve`` (percent of every usage window held back) are
-    the effective user policy. Budget keeps the actual share left beside the
-    reserve. to_json returns JSON data; construction performs no I/O or checks.
+    ``disabled`` and ``reserve`` (the preference threshold for each usage
+    window) are the effective user policy. Budget keeps the actual share left
+    beside the reserve. to_json returns JSON data; construction performs no
+    I/O or checks.
     """
 
     relation: str
@@ -253,24 +254,25 @@ def _candidate_sort_key(entry: EndpointEntry, relation: str) -> tuple[int, int, 
     return (1, 0, entry.id)
 
 
-def _seat_sort_key(seat: Seat) -> tuple[int, int, int, int, str]:
+def _seat_sort_key(seat: Seat) -> tuple[int, int, int, int, int, str]:
     """Order confirmed seats by relation, effective quota and tier.
 
     Quota rank sits BELOW relation and ABOVE tier: a seat's relation says
     whether it can do the job at all, which outranks how much of its budget is
     left, while two seats that can both do the job are separated by budget
-    before anything else. An under-quota seat therefore stays selectable and
-    simply loses to an equally-suitable peer -- which is the whole difference
-    between de-prioritizing and disabling.
+    before anything else. A reserve-held seat sorts after every usable seat
+    of the same relation; an under-quota seat also loses to an equally-suitable
+    peer. Both remain selectable, unlike a seat whose pool is actually empty.
     """
     relation_rank = 0 if seat.relation == "UP" else 1
+    reserve_rank = 1 if (seat.budget is not None and seat.budget.held_by_reserve) else 0
     quota_rank = 1 if (seat.budget is not None and seat.budget.deprioritized) else 0
     tier_rank = -seat.tier if seat.relation == "UP" else 0
     # Keep the pre-override order on a tie: available, then behind pace.
     previous_rank = 0
     if seat.budget is not None:
         previous_rank = 2 if not seat.budget.usable else int(seat.budget.deprioritized)
-    return (relation_rank, quota_rank, tier_rank, previous_rank, seat.endpoint)
+    return (relation_rank, reserve_rank, quota_rank, tier_rank, previous_rank, seat.endpoint)
 
 
 def discover_seats(
@@ -300,11 +302,11 @@ def discover_seats(
     session, so a seat cannot disappear mid-session.
 
     The user model-overrides file applies on every call. Disabled candidates
-    receive no probe and are reported in ``disabled``. A ``reserve`` holds back
-    that percent of every usage window of a paced seat before its verdict is
-    computed: a seat the reserve empties is reported in ``out_of_quota`` with
-    the reason, and budget keeps the actual share left. Observed dispatch
-    halts apply as before.
+    receive no probe and are reported in ``disabled``. A ``reserve`` lowers
+    the share used for pacing. A seat at or below the reserve remains usable
+    when actual quota is positive and sorts after other usable seats of the
+    same relation; only actual exhaustion moves it to ``out_of_quota``.
+    Observed dispatch halts apply as before.
     Invalid policy raises ValueError; other read failures raise OSError.
     An invalid self reference raises SeatResolutionError. No policy is written.
 

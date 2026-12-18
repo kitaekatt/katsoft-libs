@@ -10,21 +10,21 @@ Reads create nothing. Projects cannot replace this policy.
 The schema is `model-overrides.v1.schema.json` in `llm_kit.schema.formats` (`MODEL_OVERRIDES_V1`).
 The root requires `schema_version: 1` and permits optional `harnesses` and `models` mappings.
 Each scope maps a harness name or model entry id to an optional boolean `disabled` and an optional `reserve`.
-`reserve` is a number from 0 to 100 (default 0): the percent of every usage window held back for the user.
+`reserve` is a number from 0 to 100 (default 0): the user's preference threshold for every usage window.
 Unknown keys (`reset_mode` is one; it is removed), a non-boolean `disabled`, and a `reserve` that is not a number from 0 to 100 fail validation. YAML duplicate keys fail parsing.
 Reader rules beyond the schema: ids are non-empty text, and the version is an integer rather than a decimal.
 Shared refusal cases are in `tests/formats/model-overrides/cases.json`.
 Harness fields apply first; model fields replace them individually.
 
-A paced entry with reserve R weighs `effective_left = left - R` for each usage window (five-hour, weekly, per-model).
+A paced entry with reserve R weighs `effective_left = max(0, left - R)` for each usage window (five-hour, weekly, per-model).
 Pace is `effective_left / window_left`; the window closest to running out after the reserve binds.
-An entry whose effective share is zero or less is not usable and renders as held by the reserve.
-At R = 0 nothing changes; at R = 100 a paced entry is never usable. Unpaced entries ignore R.
-Actual readings stay visible beside the reserve, for example `80% left (40% reserved), 65% of window   pace 62%`.
+An entry whose actual share is positive but at or below its reserve remains usable and ranks after every usable entry above its reserve. Only an actually empty pool is unusable.
+At R = 0 nothing changes; at R = 100 a paced entry with quota left remains usable and ranks last. Unpaced entries ignore R.
+Actual readings stay visible beside the reserve, for example `80% left (40% reserved), 65% of window   pace 62%`; a below-reserve entry says `20% left, below 40% reserve: preferred last`.
 An observed quota or credit halt still blocks selection until its reset time.
 The session pin records that provenance separately from the measured status, and records the reserve each measured pin used.
 Reachability, exclusions, capabilities and consent still apply.
-Consult seats keep relation and tier precedence; a seat the reserve empties is reported in `out_of_quota`.
+Consult seats keep relation and tier precedence; a below-reserve seat stays usable and sorts last within its relation, while an actually exhausted seat is reported in `out_of_quota`.
 
 ## Session usage pins (`llm-kit.usage-verdicts/v1`)
 

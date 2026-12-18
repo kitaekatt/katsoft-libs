@@ -182,15 +182,16 @@ def test_reserve_orders_by_effective_pace_and_text_shows_both_numbers(policy_fil
 
 
 @pytest.mark.parametrize("caller", ["session", "process"])
-def test_reserve_holds_back_a_pool_it_empties_and_says_so(policy_file, fleet, caller):
+def test_reserve_keeps_a_pool_usable_and_says_it_ranks_last(policy_file, fleet, caller):
     policy_file[1](harnesses={"codex": {"reserve": 40}})
     ranking = d.describe(["a", "b", "c"], entries=fleet.entries, caller=caller)
     assert ranking.default.id == "a"
     held = next(row for row in ranking.rendered_entries if row.id == "c")
-    assert not held.usable and "(reserved: 40% held, 20% left)" in held.status_text
+    assert held.usable and held.held_by_reserve
+    assert "20% left, below 40% reserve: preferred last" in held.status_text
     spent = next(row for row in ranking.rendered_entries if row.id == "b")
     assert not spent.usable and "reserved" not in spent.status_text  # truly empty, not held
-    assert "(reserved: 40% held, 20% left)" in ranking.render()
+    assert "20% left, below 40% reserve: preferred last" in ranking.render()
 
 
 def test_model_reserve_replaces_harness_reserve_and_reselector_reloads(policy_file, fleet):
@@ -202,8 +203,8 @@ def test_model_reserve_replaces_harness_reserve_and_reselector_reloads(policy_fi
     write(harnesses={"claude": {"reserve": 100}})
     assert selector.select().id == "c"
     write(harnesses={"codex": {"disabled": True}, "claude": {"reserve": 100}})
-    with pytest.raises(d.NoUsableRoutingTarget):
-        selector.select()
+    fallback = selector.select()
+    assert fallback.id == "a" and fallback.held_by_reserve and fallback.usable
 
 
 def test_disabled_is_never_probed_or_default_and_harness_floor(policy_file, fleet):
@@ -270,7 +271,7 @@ def test_seat_override_parity_relation_quota_tier_reserve(policy_file, fleet, di
     assert peer["budget"]["reserve"] == 10
 
 
-def test_seat_parity_a_larger_reserve_holds_more_seats(policy_file, fleet):
+def test_seat_parity_a_larger_reserve_keeps_seats_usable_and_ranks_them_last(policy_file, fleet):
     vector = json.loads((Path(__file__).resolve().parents[1] / "formats/model-overrides/seats-parity.json").read_text())
     fleet.entries.clear()
     fleet.entries["self"] = entry("self", tier=2)

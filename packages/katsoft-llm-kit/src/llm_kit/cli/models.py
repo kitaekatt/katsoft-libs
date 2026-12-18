@@ -253,7 +253,7 @@ def _cmd_usage(as_json: bool, project_root: Optional[str], no_pin: bool) -> int:
     overrides = load_model_overrides()
     verdicts = {}
     for entry_id, entry in opted_in.items():
-        # The same reserve `describe` applies, so this answers why an entry is held.
+        # The same reserve `describe` applies, so this answers why an entry is unavailable or preferred last.
         spec = replace(entry.conserve_usage, reserve=overrides.resolve(entry_id, entry.harness).reserve)
         if no_pin:
             budget = usage_budget.evaluate(spec, entry.harness)

@@ -21,9 +21,9 @@ THE RULE, two thresholds and two different consequences. Let
     else     -> AVAILABLE.      At or ahead of pace.
 
 The user's ``reserve`` (percent points a ConserveSpec carries, 0 by default) is
-subtracted from every window's remaining share before either threshold: a
-window the reserve empties is OUT OF QUOTA, and its detail says the reserve
-holds it.
+subtracted from every window's remaining share for pacing. A window at or
+below the reserve remains usable if actual quota is positive, but ranks last.
+Only a window with no actual quota is OUT OF QUOTA.
 
 The gap between the two is the point. Withholding a model merely because it is
 being spent quickly costs the caller a capability it still has; a model whose

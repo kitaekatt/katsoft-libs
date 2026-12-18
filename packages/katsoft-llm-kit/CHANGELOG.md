@@ -2,6 +2,19 @@
 
 Each released version has one entry. The quality bar is in the repository's root `AGENTS.md`, "Quality bar". An entry records which bar lines pass for the pieces that version adds or changes.
 
+## 2.1.0
+
+Usage reserves now express a routing preference instead of consuming actual quota. An entry with positive quota remaining below its configured reserve stays usable and ranks after usable entries outside their reserve in the same routing row. It becomes the default when it is the only usable entry. An actually empty pool remains out of quota.
+
+- Line 1: pass; this changes existing reserve, ranking and seat-selection behavior without adding public API.
+- Line 2: pass; package version is `2.1.0` and this entry records the change.
+- Line 3: pass; reserve ranking, default fallback and zero-quota behavior have focused regression coverage.
+- Line 4: pass; tests use synthetic usage data and do not call live harnesses.
+- Line 5: pass; no examples changed.
+- Line 6: pass; no file formats changed.
+- Line 7: pass; existing usage, ranking and seat-selection paths are updated in place.
+- Line 8: pass; only actual zero quota blocks use; reserve-held entries remain available as a fallback.
+
 ## 2.0.1
 
 The Codex catalogue reader retries one refusal once: a cache whose account identity changed during the read. `codex debug models` refetches and rewrites `models_cache.json` whenever the cache carries another identity than its own, so on a machine where Codex sessions with different identities share one `CODEX_HOME`, a read that follows another session's write saw the identity change and refused, and a dispatch failed intermittently. The second read starts from this CLI's own identity.

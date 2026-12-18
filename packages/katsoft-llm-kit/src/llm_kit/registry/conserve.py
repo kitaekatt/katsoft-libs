@@ -22,9 +22,10 @@ Let
     else     -> AVAILABLE.      At or ahead of pace.
 
 A user ``reserve`` (percent points, 0 by default) is subtracted from every
-window's remaining percentage first: r = (remaining_percentage - reserve) / 100.
-A reading held at or below zero by the reserve alone is OUT OF QUOTA for
-selection and says so in its detail.
+window's remaining percentage for pacing: effective remaining is
+``max(0, remaining - reserve / 100)``. A reading at or below zero after this
+subtraction remains usable when actual quota is positive and is preferred
+last. Only actual remaining at zero is OUT OF QUOTA.
 
 Each opted-in entry names ITS OWN pool; pools are DECLARED per entry rather
 than derived from the model id. Reading a pool, computing the verdict, the
@@ -87,9 +88,10 @@ class Budget:
     reading. It survives session pinning so a user reserve cannot erase it.
 
     ``remaining`` is always the ACTUAL fraction left in the binding window.
-    ``reserve`` is the user's held-back percent POINTS (0-100, a percent, not a
-    fraction) that ``status`` already accounts for; the usable share is
-    ``remaining - reserve / 100``.
+    ``reserve`` is the user's preference threshold in percent POINTS (0-100,
+    a percent, not a fraction). ``status`` blocks only an actually empty pool;
+    a positive remaining share at or below the reserve stays usable and is
+    marked by :attr:`held_by_reserve` for last-place ranking.
     """
 
     status: str
@@ -111,11 +113,11 @@ class Budget:
 
     @property
     def held_by_reserve(self) -> bool:
-        """True when real quota is left but the reserve holds all of it back."""
+        """True when quota remains but is at or below the reserve preference."""
         return (
-            self.status == STATUS_OUT_OF_QUOTA
-            and self.reserve > 0
+            self.reserve > 0
             and (self.remaining or 0.0) > 0.0
+            and self.effective_remaining == 0.0
         )
 
     @property
@@ -164,7 +166,7 @@ class ConserveSpec:
     from an explicit spec, and session dispatch enables its seven-day pool only
     after subscription auth is verified.
 
-    ``reserve`` is the user's held-back share in percent points (0-100). The
+    ``reserve`` is the user's preference threshold in percent points (0-100). The
     user's model-overrides policy sets it for one process; ``conserve_usage``
     never parses it.
     """

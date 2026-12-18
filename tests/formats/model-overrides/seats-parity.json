@@ -14,6 +14,6 @@
   "all_expected": {"seats": ["top", "a", "c", "peer"], "disabled": [], "out_of_quota": ["b"]},
   "held": {
     "reserve": 40,
-    "expected": {"seats": ["top", "a"], "out_of_quota": ["b", "c", "peer"]}
+    "expected": {"seats": ["top", "a", "c", "peer"], "out_of_quota": ["b"]}
   }
 }

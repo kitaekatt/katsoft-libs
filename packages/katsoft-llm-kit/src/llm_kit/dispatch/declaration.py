@@ -44,11 +44,11 @@ comes from an UNPINNED read at render time, while the status, ``usable`` and
 the default come from the session-pinned verdict
 (:func:`~.usage_budget.pinned_evaluate`).
 
-A user ``reserve`` R (percent, from the model-overrides file) holds back R
-points of every usage window of a paced entry: ``effective_left = left - R``.
-Pace and usability use the effective share, so the window closest to running
-out after the reserve binds. An entry whose effective share is zero is not
-usable and renders as held by the reserve. Unpaced entries ignore it.
+A user ``reserve`` R (percent, from the model-overrides file) reduces the
+share used for pacing: ``effective_left = left - R``. A paced entry whose
+actual share is at or below R stays usable and ranks after every usable entry
+above its reserve. Only an actually empty pool is unusable. Unpaced entries
+ignore the reserve.
 """
 
 from __future__ import annotations
@@ -317,11 +317,11 @@ def _order_blocks(states: Sequence[Any]) -> List[Any]:
     ranked = sorted(
         (remaining[index] for index in movable_slots),
         key=lambda block: (
-            0,
+            int(block[0].held_by_reserve),
             -(float("inf") if block[0].pace_note == "about to reset" else block[0].pace),
             block[0].declared_index,
         ) if block[0].pace is not None or block[0].pace_note == "about to reset" else (
-            1, 0.0, block[0].declared_index
+            int(block[0].held_by_reserve), 1, block[0].declared_index
         ),
     )
     for slot, block in zip(movable_slots, ranked):
@@ -390,8 +390,8 @@ class EntryState:
     ``via`` names the front-door entry a group member was expanded from (R39);
     None for a declared entry.
     Inputs are the resolved endpoint, probe, budget and policy fields below.
-    ``reserve`` is the user's held-back percent of every window; ``remaining``
-    is the actual share left and ``pace`` already counts the reserve.
+    ``reserve`` is the user's preference threshold in percent; ``remaining``
+    is the actual share left and ``pace`` counts the reserve preference.
     ``observed_halt`` marks a dispatch failure. ``status_text`` shows both
     numbers. ``to_json`` returns the state. Construction performs no I/O
     or validation and raises no configuration errors.
@@ -434,20 +434,17 @@ class EntryState:
 
     @property
     def held_by_reserve(self) -> bool:
-        """True when real quota is left but the reserve holds all of it back."""
+        """True when quota remains but the entry is at or below its reserve."""
         return (
-            self.usability == STATUS_OUT_OF_QUOTA
-            and self.reserve > 0
+            self.reserve > 0
             and (self.remaining or 0.0) > 0.0
+            and max(0.0, (self.remaining or 0.0) - self.reserve / 100.0) == 0.0
         )
 
     @property
     def status_text(self) -> str:
         if self.usability == STATUS_OUT_OF_QUOTA:
-            text = f"out of quota until {_format_reset(self.resets_at)}"
-            if self.held_by_reserve:
-                text += f" (reserved: {self.reserve:g}% held, {self.remaining * 100:.0f}% left)"
-            return text
+            return f"out of quota until {_format_reset(self.resets_at)}"
         if self.reachability == STATUS_UNREACHABLE:
             return f"unreachable ({self.reachability_detail})" if self.reachability_detail else "unreachable"
         if self.usability is None:
@@ -459,7 +456,9 @@ class EntryState:
         }.get(self.usability, self.usability)
         if self.pace is not None and self.remaining is not None and self.window_remaining is not None:
             left = f"{self.remaining * 100:.0f}% left"
-            if self.reserve > 0:
+            if self.held_by_reserve:
+                left += f", below {self.reserve:g}% reserve: preferred last"
+            elif self.reserve > 0:
                 left += f" ({self.reserve:g}% reserved)"
             return f"{label}  {left}, {self.window_remaining * 100:.0f}% of window   pace {self.pace * 100:.0f}%"
         if self.pace_note:
