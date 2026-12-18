@@ -160,14 +160,7 @@ models:
 
 Harness fields apply first. Model fields replace them individually.
 Disabled entries receive no probe and cannot be the default.
-`reserve` is a number from 0 to 100 (default 0): a preference threshold for each usage window.
-A paced entry's remaining share in each window (five-hour, weekly, per-model) is reduced by that many points when pace is computed.
-The window closest to running out after the reserve binds.
-At 0 nothing changes. At 100, a paced entry with positive quota remains usable but ranks last. Unpaced entries ignore it.
-An entry at or below its reserve renders as `20% left, below 40% reserve: preferred last`; above the reserve, the display shows both numbers, for example `80% left (40% reserved), 65% of window   pace 62%`.
-Only an actually empty pool is out of quota. A reserve-held Claude entry ranks after usable entries outside their reserve, but becomes the default when it is the only usable entry.
-Reachability, caller exclusions, capability requirements, consent and observed dispatch halts still apply.
-Consult seats keep relation precedence; a positive-balance seat at or below its reserve ranks after other usable seats of the same relation. Only an actually empty pool moves to `out_of_quota`.
+`reserve` is a number from 0 to 100 (default 0), set here as a preference for Codex over Claude. For example, with `claude: {reserve: 40}`, an otherwise eligible Claude entry with positive balance remains available as fallback when Codex is out of quota.
 Unknown keys (the removed `reset_mode` included), non-mapping scopes, duplicate keys, a non-boolean `disabled` and a `reserve` outside 0 to 100 raise an error that names the file and field.
 Projects cannot supply this user policy.
 
@@ -175,7 +168,7 @@ Projects cannot supply this user policy.
 `models describe`, `models usage` and `models seats` apply the effective reserve and show it in text and JSON.
 The describe JSON includes per-entry `reserve` and `disabled`, and, when a reserve is set, the actual `remaining` and `window_remaining`.
 Seats include a per-seat `reserve` and a separate `disabled` list.
-See `docs/reference/llm-kit-formats.md` for the schema.
+See [the usage override contract](../../docs/reference/llm-kit-formats.md#user-usage-overrides-llm-kitmodel-overridesv1) for pacing, ordering, eligibility, cache compatibility and the schema.
 
 The optional consent layer applies a policy you configure only when you
 opt in, and you may build your own policy instead. To opt in, pass `--consent [--consent-scope NAME]` to

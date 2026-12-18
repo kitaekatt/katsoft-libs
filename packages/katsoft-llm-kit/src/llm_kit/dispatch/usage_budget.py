@@ -268,11 +268,25 @@ def pinned_evaluate(
         if isinstance(stored, Mapping) and _same_pool(stored.get("spec"), spec):
             budget = stored.get("budget")
             # An observed halt holds whatever reserve is set; a measured pin
-            # is only the answer for the reserve it was computed with.
+            # is only the answer for the reserve it was computed with. Legacy
+            # readers encoded reserve-only exhaustion as out-of-quota. That
+            # legacy status with a positive measured balance is stale and must
+            # be re-evaluated, even when its recorded reserve still matches.
+            observed_halt = (
+                isinstance(budget, Mapping)
+                and (budget.get("observed_halt") is True
+                     or str(budget.get("detail", "")).startswith("observed quota/credit halt"))
+            )
+            legacy_reserve_block = (
+                isinstance(budget, Mapping)
+                and budget.get("status") == STATUS_OUT_OF_QUOTA
+                and isinstance(budget.get("remaining"), (int, float))
+                and budget.get("remaining") > 0
+                and not observed_halt
+            )
             if isinstance(budget, Mapping) and budget.get("status") in _STATUSES and (
-                budget.get("observed_halt") is True
-                or str(budget.get("detail", "")).startswith("observed quota/credit halt")
-                or budget.get("reserve", 0) == spec.reserve
+                observed_halt
+                or (not legacy_reserve_block and budget.get("reserve", 0) == spec.reserve)
             ):
                 raw_resets_at = budget.get("resets_at")
                 # Normalize once: a cached resets_at can be a float epoch (a

@@ -45,6 +45,7 @@ from llm_kit.registry.conserve import (
     STATUS_UNDER_QUOTA,
     Budget,
     ConserveSpec,
+    at_or_below_reserve,
 )
 from .claude_env import _claude_child_env
 
@@ -342,7 +343,7 @@ def _verdict(
         # preference: it may rank this entry last, but cannot remove a call
         # that still has quota from selection.
         status = STATUS_OUT_OF_QUOTA
-    elif remaining - held <= 0.0 or remaining - held + _PACE_EPSILON < window_remaining:
+    elif at_or_below_reserve(remaining, reserve) or remaining - held + _PACE_EPSILON < window_remaining:
         status = STATUS_UNDER_QUOTA
     else:
         status = STATUS_AVAILABLE

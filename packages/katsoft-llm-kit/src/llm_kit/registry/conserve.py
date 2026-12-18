@@ -60,6 +60,20 @@ because "nothing gated this" and "the pacing check passed" are different
 facts, and a caller reporting capacity must not state the second when it
 observed the first."""
 
+_RESERVE_BOUNDARY_EPSILON = 1e-12
+
+
+def at_or_below_reserve(remaining: Optional[float], reserve: float) -> bool:
+    """Whether a positive remaining fraction is at or below a reserve in percent.
+
+    The small fraction tolerance makes decimal equality consistent after
+    converting percentages such as 70% used into a remaining fraction.
+    """
+    if remaining is None or remaining <= 0.0 or reserve <= 0.0:
+        return False
+    threshold = reserve / 100.0
+    return remaining < threshold or abs(remaining - threshold) <= _RESERVE_BOUNDARY_EPSILON
+
 #: The all-model weekly window. The default pool for an entry that opts in
 #: with a bare ``conserve_usage: true``, on either harness.
 POOL_SEVEN_DAY = "seven_day"
@@ -109,6 +123,8 @@ class Budget:
         """Fraction left after the reserve, floored at 0; None without a reading."""
         if self.remaining is None:
             return None
+        if at_or_below_reserve(self.remaining, self.reserve):
+            return 0.0
         return max(0.0, self.remaining - self.reserve / 100.0)
 
     @property
@@ -116,8 +132,7 @@ class Budget:
         """True when quota remains but is at or below the reserve preference."""
         return (
             self.reserve > 0
-            and (self.remaining or 0.0) > 0.0
-            and self.effective_remaining == 0.0
+            and at_or_below_reserve(self.remaining, self.reserve)
         )
 
     @property

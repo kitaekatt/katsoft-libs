@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "llm-kit.usage-verdicts/v1",
   "title": "Session usage verdict cache",
-  "description": "Session-pinned usage readings and observed dispatch halts. observed_halt and reserve (preference threshold in percent points) are optional; absent means none. A positive balance at or below the reserve remains usable; actual zero quota remains out of quota. Written in llm-scripting-kit.json-schema-subset/v1. Contract: docs/reference/llm-kit-formats.md.",
+  "description": "Session-pinned usage readings and observed dispatch-halt provenance. observed_halt and reserve are optional cache fields; absent means none. Written in llm-scripting-kit.json-schema-subset/v1. Contract: docs/reference/llm-kit-formats.md.",
   "type": "object",
   "properties": {
     "session_key": {"type": "string", "minLength": 1},

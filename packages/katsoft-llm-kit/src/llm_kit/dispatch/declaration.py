@@ -44,11 +44,11 @@ comes from an UNPINNED read at render time, while the status, ``usable`` and
 the default come from the session-pinned verdict
 (:func:`~.usage_budget.pinned_evaluate`).
 
-A user ``reserve`` R (percent, from the model-overrides file) reduces the
-share used for pacing: ``effective_left = left - R``. A paced entry whose
-actual share is at or below R stays usable and ranks after every usable entry
-above its reserve. Only an actually empty pool is unusable. Unpaced entries
-ignore the reserve.
+A user ``reserve`` R (percent, from the model-overrides file) adjusts pacing
+and ranking. A paced entry with positive actual balance at or below R remains
+usable when its other eligibility checks pass. Only actual exhaustion or an
+observed quota/credit halt blocks it. Unpaced entries ignore the reserve.
+See the shared format reference for exact ordering and cache compatibility.
 """
 
 from __future__ import annotations
@@ -118,6 +118,7 @@ from llm_kit.dispatch.usage_budget import (
     quota_pool_key,
     record_observed_halt,
 )
+from llm_kit.registry.conserve import at_or_below_reserve
 from llm_kit.registry.declaration_syntax import (
     _MODEL_DECLARATION_BOOTSTRAP,
     DeclarationSupportError,
@@ -435,11 +436,7 @@ class EntryState:
     @property
     def held_by_reserve(self) -> bool:
         """True when quota remains but the entry is at or below its reserve."""
-        return (
-            self.reserve > 0
-            and (self.remaining or 0.0) > 0.0
-            and max(0.0, (self.remaining or 0.0) - self.reserve / 100.0) == 0.0
-        )
+        return at_or_below_reserve(self.remaining, self.reserve)
 
     @property
     def status_text(self) -> str:
@@ -831,8 +828,9 @@ def describe(
     """Classify, filter, apply user overrides, and default a declaration.
 
     The user model-overrides file is read on every call. Disabled entries join
-    exclusions before probes. A ``reserve`` holds back that percent of every
-    usage window of a paced entry before pace and usability are computed.
+    exclusions before probes. A ``reserve`` adjusts pacing and the preference
+    tier of an otherwise eligible entry; it does not by itself affect
+    usability.
     Reachability, requirements, consent, caller exclusions and observed quota
     halts still apply. Invalid overrides raise ValueError before any probe;
     other file read failures raise OSError. No policy file is created.
@@ -1188,7 +1186,7 @@ def describe(
         fresh = None
         if c["spec"] is not None and not out_of_quota:
             fresh = _fresh_reading(name, c["spec"], c["harness"])
-        # A held or exhausted entry has no fresh read; its pinned verdict carries the numbers.
+        # An out-of-quota pin has no fresh read; its pinned verdict carries the numbers.
         shown = fresh if fresh is not None else pinned
         pace, note = (None, "") if out_of_quota else _pace(fresh)
         costed: Dict[str, Any] = {}

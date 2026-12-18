@@ -20,9 +20,11 @@ class ModelOverride:
     """Resolved usage policy for an entry; disabled takes precedence.
 
     ``disabled`` is a boolean (default false). ``reserve`` is the percent
-    (0-100, default 0) of every usage window preferred for the user: the
-    entry's remaining share is reduced by it for pacing, so a usable entry at
-    or below the reserve ranks last. Only an actually empty pool is unusable.
+    (0-100, default 0) of every usage window preferred for the user. The
+    entry's remaining share is reduced by it for pacing. A positive balance at
+    or below the reserve remains usable and enters the reserve-held preference
+    tier for movable declaration blocks and same-relation consult seats. Actual
+    exhaustion and observed halts still block use.
     Construct through ModelOverrides.resolve for validated user policy.
     No I/O or errors; to_json returns the effective policy.
     """

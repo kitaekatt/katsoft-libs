@@ -4,7 +4,7 @@ Each released version has one entry. The quality bar is in the repository's root
 
 ## 2.1.0
 
-Usage reserves now express a routing preference instead of consuming actual quota. An entry with positive quota remaining below its configured reserve stays usable and ranks after usable entries outside their reserve in the same routing row. It becomes the default when it is the only usable entry. An actually empty pool remains out of quota.
+Usage reserves now express a routing preference instead of consuming actual quota. An otherwise eligible entry with a positive measured balance at or below its reserve stays available; the reserve changes pacing and ordering only. A measured zero balance or observed quota/credit halt still blocks it. See the [usage override contract](../../docs/reference/llm-kit-formats.md#user-usage-overrides-llm-kitmodel-overridesv1) for the precise declaration and consult ordering. This supersedes the reserve-based hard block introduced in 1.51.0.
 
 - Line 1: pass; this changes existing reserve, ranking and seat-selection behavior without adding public API.
 - Line 2: pass; package version is `2.1.0` and this entry records the change.
@@ -13,7 +13,9 @@ Usage reserves now express a routing preference instead of consuming actual quot
 - Line 5: pass; no examples changed.
 - Line 6: pass; no file formats changed.
 - Line 7: pass; existing usage, ranking and seat-selection paths are updated in place.
-- Line 8: pass; only actual zero quota blocks use; reserve-held entries remain available as a fallback.
+- Line 8: pass; reserve changes preference only and does not add or change a security property.
+
+- Live Claude suite (`docs/reference/package-release.md` step 4, `adapters/` changed): 10 passed on Claude Code 2.1.347.
 
 ## 2.0.1
 
@@ -74,11 +76,11 @@ The shipped `astra` registry entry resolves to `gpt-6.3-astra`, the model the Co
 
 ## 1.51.0
 
-A per-entry usage `reserve` replaces `reset_mode`. `reserve` is a number from 0 to 100 (default 0) at harness or model scope in `model-overrides.yaml`: the percent of every usage window held back for the user. A paced entry's remaining share in each window (five-hour, weekly, per-model) is reduced by that many points before pace and usability are computed, so the window closest to running out after the reserve binds. At 0 behavior is unchanged. At 100 a paced entry is never usable. Unpaced entries ignore it.
+A per-entry usage `reserve` replaced `reset_mode`. In 1.51.0, `reserve` was a number from 0 to 100 (default 0) at harness or model scope in `model-overrides.yaml`: the percent of every usage window held back for the user. That release reduced each paced entry's remaining share before computing pace and usability, so the window closest to running out after the reserve bound. At 0 behavior was unchanged. At 100 a paced entry was never usable. Unpaced entries ignored it. The 2.1.0 behavior supersedes this reserve-based eligibility rule.
 
 - Breaking, no shim: `reset_mode` is now an unknown key and fails loading with the file and field named; `reset_ids`, `reset_endpoints`, the `Reset:` render line, the "reset available (config)" label, reset-first ordering and the session rule's reset wording are removed. The exhaustion bypass has no replacement.
 - `ModelOverride` and `Disposition`/`EntryState`/`Seat` carry `reserve` (percent) in place of `reset_mode`. `ConserveSpec.reserve` and `Budget.reserve` carry the percent into the readers; `Budget.remaining` stays the actual share, `Budget.effective_remaining` is the share after the reserve, and `Budget.held_by_reserve` marks real quota the reserve holds back. `conserve_usage` never parses `reserve`; only the overrides file sets it.
-- An entry the reserve empties is out of quota for selection and renders `out of quota until <reset> (reserved: 40% held, 35% left)`; otherwise status shows both numbers, for example `80% left (40% reserved), 65% of window   pace 62%`. `describe` JSON adds per-entry `reserve` (and the actual `remaining` and `window_remaining` when a reserve is set). `models seats` moves a seat the reserve empties to `out_of_quota` with the reason; `models usage` applies the same reserve.
+- In 1.51.0, an entry the reserve emptied was out of quota and rendered `out of quota until <reset> (reserved: 40% held, 35% left)`; that output and eligibility rule were superseded in 2.1.0. `describe` JSON adds per-entry `reserve` (and actual `remaining` and `window_remaining` when a reserve is set); `models usage` applies the same reserve.
 - The session pin records the reserve each measured verdict used and recomputes when it changes; an observed dispatch halt holds under any reserve. `llm-kit.usage-verdicts/v1` accepts the optional `reserve` in `spec` and `budget`.
 - Line 1: pass; the changed public classes (`ModelOverride`, `ModelOverrides`, `ConserveSpec`, `Budget`) keep their docstrings and document the `reserve` field and its percent unit.
 - Line 2: pass; package version is `1.51.0` and this entry records the change.
@@ -87,7 +89,7 @@ A per-entry usage `reserve` replaces `reset_mode`. `reserve` is a number from 0 
 - Line 5: pass; `examples/usage_overrides.py` resolves a harness `reserve` and a model `disabled` in plain Python.
 - Line 6: pass; `llm-kit.model-overrides/v1` now validates `reserve` (number, 0 to 100) and rejects `reset_mode`; the shared cases in `tests/formats/model-overrides/cases.json` run against both the schema and the reader.
 - Line 7: pass; existing dispatch and registry pieces are updated before adoption.
-- Line 8: pass; a pool the reserve empties reads out of quota in `test_usage_reserve.py`, and an observed halt that outlives a reserve change is asserted in `test_usage_reserve.py` and `test_model_overrides.py`.
+- Line 8: pass; in 1.51.0, `test_usage_reserve.py` asserted the reserve-based block and `test_model_overrides.py` asserted that an observed halt survived a reserve change. The former behavior was superseded in 2.1.0.
 - Live Claude suite (`docs/reference/package-release.md` step 4, `adapters/usage_sources.py` changed): 10 passed on Claude Code 2.1.347.
 
 ## 1.50.0

@@ -16,24 +16,49 @@ Reader rules beyond the schema: ids are non-empty text, and the version is an in
 Shared refusal cases are in `tests/formats/model-overrides/cases.json`.
 Harness fields apply first; model fields replace them individually.
 
-A paced entry with reserve R weighs `effective_left = max(0, left - R)` for each usage window (five-hour, weekly, per-model).
-Pace is `effective_left / window_left`; the window closest to running out after the reserve binds.
-An entry whose actual share is positive but at or below its reserve remains usable and ranks after every usable entry above its reserve. Only an actually empty pool is unusable.
-At R = 0 nothing changes; at R = 100 a paced entry with quota left remains usable and ranks last. Unpaced entries ignore R.
-Actual readings stay visible beside the reserve, for example `80% left (40% reserved), 65% of window   pace 62%`; a below-reserve entry says `20% left, below 40% reserve: preferred last`.
-An observed quota or credit halt still blocks selection until its reset time.
-The session pin records that provenance separately from the measured status, and records the reserve each measured pin used.
-Reachability, exclusions, capabilities and consent still apply.
-Consult seats keep relation and tier precedence; a below-reserve seat stays usable and sorts last within its relation, while an actually exhausted seat is reported in `out_of_quota`.
+A reserve changes pacing and ranking. For declaration display, effective share is
+`max(0, remaining - reserve / 100)`, and displayed pace is effective share divided
+by window remaining. Window selection uses the un-clamped ratio
+`(remaining - reserve / 100) / window_remaining`: an actually exhausted window
+takes precedence, then the lowest ratio binds. A positive effective share whose
+reset is about to occur gets the declaration's `about to reset` preference.
+Unpaced entries ignore the reserve. The reserve boundary is inclusive, with a
+shared floating-point tolerance so usage readers and routing agree at equality.
+
+An otherwise eligible entry with a positive measured balance at or below its
+reserve remains usable and is preferred after entries outside their reserve.
+At reserve 100, a paced entry with positive quota remains usable. A measured
+zero balance or an observed quota or credit halt blocks selection until reset.
+Other eligibility rules still apply: reachability, exclusions, capabilities,
+consent and explicit disablement. A measured usable entry may show its actual
+balance and pace; the suffix `below 40% reserve: preferred last` requires a live
+pace and a positive balance.
+
+Declaration routing preserves unpaced local slots and front-door group order.
+Among movable blocks, outside-reserve entries precede reserve-held entries;
+within each group, `about to reset` precedes ordinary pace, then higher pace,
+then declaration order. Unpaced non-local entries follow in declaration order.
+Consult seats sort by relation, reserve status, behind-pace status, tier, then
+their tie-breakers; tier does not outrank reserve within a relation. A positive
+balance seat remains eligible when otherwise eligible; exhausted balances and
+observed halts appear in `out_of_quota`.
+
+The session pin records halt provenance separately from the measured status
+and records the reserve each measured pin used. A pre-2.1.0 pin with
+`status: out-of-quota` and positive `remaining` is stale: it may encode the old
+reserve hard-block rule, so it is recomputed even when session, pool and reserve
+match. Explicit observed-halt provenance remains pinned, and actual zero
+balance remains out of quota.
 
 ## Session usage pins (`llm-kit.usage-verdicts/v1`)
 
 The schema is `usage-verdicts.v1.schema.json` (`USAGE_VERDICTS_V1`).
 The existing cache holds a `session_key` and a `verdicts` mapping from entry id to `{spec, budget}`.
-The budget's optional `observed_halt` boolean distinguishes dispatch failures from measured exhaustion.
+The budget's optional `observed_halt` boolean records dispatch-failure provenance.
 `record_observed_halt()` writes it for the entry and each sibling that shares its pool.
 `pinned_evaluate()` preserves it until the reset time. A fresh measurement then replaces the expired pin.
 Earlier pins without the boolean still count as observed halts when their dispatch detail identifies the halt.
+Legacy measured `out-of-quota` pins with a positive balance are recomputed because older releases could encode reserve-only exhaustion that way.
 Reading another session's cache applies no verdict. The cache location and session-key rules are unchanged.
 
 ## Desktop-host Claude usage (`llm-kit.claude-host-usage/v1`)

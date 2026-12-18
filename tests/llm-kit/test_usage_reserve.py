@@ -115,6 +115,20 @@ def test_reserve_holding_all_remaining_quota_stays_usable_and_says_so():
     assert "below 40% reserve: preferred last" in reading.detail
 
 
+def test_exact_reserve_boundary_is_held_in_reading_and_routing(tmp_path, policy):
+    now = time.time()
+    host(weekly(70, 100 / (7 * DAY), now))  # Exactly 30% left at a 30% reserve.
+    policy(harnesses={"claude": {"reserve": 30}})
+
+    reading = usage_sources.read_claude_pool(spec_with(30), now=now)
+    assert reading.remaining == pytest.approx(.3)
+    assert reading.usable and reading.held_by_reserve
+
+    row = rank(["claude-e"]).rendered_entries[0]
+    assert row.usable and row.held_by_reserve
+    assert "below 30% reserve: preferred last" in row.status_text
+
+
 def test_a_truly_empty_pool_is_not_called_held_by_the_reserve():
     host(weekly(100, .5))
     reading = usage_sources.read_claude_pool(spec_with(40), now=NOW)
@@ -326,6 +340,60 @@ def test_a_pin_is_recomputed_when_the_reserve_changes(monkeypatch):
     assert again.held_by_reserve and again.reserve == 40
     assert not validate(formats.load_schema(formats.USAGE_VERDICTS_V1),
                         json.loads(ub.VERDICT_CACHE.read_text()))
+
+
+def test_legacy_reserve_exhaustion_pin_does_not_block_routing_or_consult(
+    tmp_path, policy, monkeypatch,
+):
+    """A 2.0.1 reserve-only block is stale even with the same session and reserve."""
+    session = "upgrade-session"
+    monkeypatch.setenv("LLM_SCRIPTING_KIT_USAGE_SESSION", session)
+    now = time.time()
+    host(weekly(65, .5, now))  # 35% actual quota remains under a 40% reserve.
+    policy(harnesses={"claude": {"reserve": 40}})
+
+    def write_legacy_pin():
+        ub.VERDICT_CACHE.write_text(json.dumps({
+            "session_key": session,
+            "verdicts": {
+                "claude-e": {
+                    "spec": {"pool": "seven_day", "reserve": 40},
+                    "budget": {
+                        "status": STATUS_OUT_OF_QUOTA,
+                        "pool": "seven_day",
+                        "detail": "seven_day: 40% held, 35% left",
+                        "remaining": .35,
+                        "window_remaining": .5,
+                        "resets_at": now + 6 * DAY,
+                        "reserve": 40,
+                    },
+                },
+            },
+        }), encoding="utf-8")
+
+    write_legacy_pin()
+    ranked = rank(["claude-e"])
+    claude = ranked.rendered_entries[0]
+    assert claude.usable and ranked.default.id == "claude-e"
+    assert claude.remaining == pytest.approx(.35) and claude.held_by_reserve
+
+    # Reintroduce the old record so the consult path must independently reject it.
+    write_legacy_pin()
+    rows = {
+        "self": EndpointEntry(id="self", base_url=None, model="s", kind="harness", harness="codex",
+                              tier=2, family="gpt", conserve_usage=None),
+        "claude-e": EndpointEntry(id="claude-e", base_url=None, model="c", kind="harness",
+                                  harness="claude", tier=4, family="claude",
+                                  conserve_usage=SPEC),
+    }
+    monkeypatch.setattr(s, "load_model_config", lambda **kw: {})
+    monkeypatch.setattr(s, "discover_model_entries", lambda **kw: SimpleNamespace(entries=rows))
+    monkeypatch.setattr(s, "check_many", lambda items, **kw: {
+        name: Reachability("reachable", "t", "") for name in items
+    })
+    consulted = s.discover_seats("self")
+    assert not consulted.out_of_quota
+    assert [seat.endpoint for seat in consulted.seats] == ["claude-e"]
 
 
 def test_an_observed_halt_still_blocks_an_entry_that_has_a_reserve(monkeypatch):
