@@ -64,9 +64,21 @@ _RESERVE_BOUNDARY_EPSILON = 1e-12
 
 
 def at_or_below_reserve(remaining: Optional[float], reserve: float) -> bool:
-    """Whether a positive remaining fraction is at or below a reserve in percent.
+    """Whether a positive remaining fraction is at or below a reserve in percent points.
 
-    The small fraction tolerance makes decimal equality consistent after
+    Args:
+        remaining: Fraction of quota left, or ``None`` when no reading is
+            available. A missing reading is not considered reserve-held.
+        reserve: Reserve threshold in percent points (0-100).
+
+    Returns:
+        ``True`` when ``remaining`` is positive and at or below
+        ``reserve / 100``; otherwise ``False``.
+
+    Raises:
+        This function does not raise for valid numeric inputs.
+
+    A small fraction tolerance makes decimal equality consistent after
     converting percentages such as 70% used into a remaining fraction.
     """
     if remaining is None or remaining <= 0.0 or reserve <= 0.0:
