@@ -14,6 +14,7 @@ Adds `llm-kit image generate` for OpenAI-compatible image endpoints in the model
 - Line 6: pass; `image_generation_request.v1.json` describes the request and is validated by the HTTP contract test.
 - Line 7: pass; the image generation path is not adopted by a client in this change.
 - Line 8: pass; endpoint modality and consent checks run before dispatch; modality refusal is covered by tests.
+- The live Claude suite (`docs/reference/package-release.md` step 4) passed: 10 passed with Claude Code 2.1.354.
 
 ## 2.1.0
 
