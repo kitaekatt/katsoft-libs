@@ -11,10 +11,12 @@ import json
 import os
 import stat
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
+import codex_catalog_fixture as catalog_fixture
 from llm_kit.adapters import codex_command
 from llm_kit.adapters.codex_backend import CodexCliBackend
 from llm_kit.completion.types import BackendOptions
@@ -43,6 +45,14 @@ def _fake_cli(directory: Path, name: str = "codex-app", banner: str = "codex-cli
 
 def _root(tmp_path: Path) -> Path:
     return tmp_path.resolve()
+
+
+def _write_test_catalog(tmp_path: Path) -> None:
+    models = [catalog_fixture.model("gpt-5.4-codex")]
+    catalog_fixture.write_cache(
+        tmp_path / "codex-home",
+        catalog_fixture.cache(models, fetched_at=datetime.now(timezone.utc)),
+    )
 
 
 def test_variable_name_is_the_documented_one():
@@ -164,10 +174,16 @@ def test_explicit_argv_prefix_ignores_the_variable(tmp_path, monkeypatch):
 def test_completion_backend_dispatches_the_configured_binary(tmp_path, monkeypatch):
     cli = _fake_cli(tmp_path)
     monkeypatch.setenv(ENV, str(cli))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    _write_test_catalog(tmp_path)
     calls = []
 
     def runner(argv, prompt, cwd, **kwargs):
         calls.append(list(argv))
+        if argv[-1] == "--version":
+            return "codex-cli 0.178.0\n", "", 0
+        if argv[-2:] == ["debug", "models"]:
+            return json.dumps(catalog_fixture.printed([catalog_fixture.model("gpt-5.4-codex")])), "", 0
         Path(argv[argv.index("-o") + 1]).write_text("answer", encoding="utf-8")
         return "", "", 0
 
@@ -176,24 +192,32 @@ def test_completion_backend_dispatches_the_configured_binary(tmp_path, monkeypat
         "s", "u", model="gpt-5.4-codex", options=BackendOptions(cwd=_root(tmp_path))
     )
     assert response.text == "answer"
-    assert calls[0][0] == str(cli)
+    assert all(call[0] == str(cli) for call in calls)
+    assert calls[-1][1] == "exec"
 
 
 @posix_only
 def test_text_only_catalog_read_uses_the_configured_binary(tmp_path, monkeypatch):
     cli = _fake_cli(tmp_path)
     monkeypatch.setenv(ENV, str(cli))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    _write_test_catalog(tmp_path)
     calls = []
 
     def runner(argv, prompt, cwd, **kwargs):
         calls.append(list(argv))
-        return json.dumps({"models": [{"slug": "m"}]}), "", 0
+        if argv[-1] == "--version":
+            return "codex-cli 0.178.0\n", "", 0
+        if argv[-2:] == ["debug", "models"]:
+            return json.dumps(catalog_fixture.printed([catalog_fixture.model("gpt-5.4-codex")])), "", 0
+        Path(argv[argv.index("-o") + 1]).write_text("answer", encoding="utf-8")
+        return "", "", 0
 
     backend = CodexCliBackend(runner=runner, text_only=True)
-    path = backend._write_text_only_catalog(
-        "m", _root(tmp_path), log_prefix="", timeout_s=5
+    response = backend.complete(
+        "s", "u", model="gpt-5.4-codex", options=BackendOptions(cwd=_root(tmp_path))
     )
-    try:
-        assert calls[0][:3] == [str(cli), "debug", "models"]
-    finally:
-        path.unlink()
+    assert response.text == "answer"
+    assert calls[0][:2] == [str(cli), "--version"]
+    assert calls[1][:3] == [str(cli), "debug", "models"]
+    assert calls[-1][0] == str(cli) and calls[-1][1] == "exec"

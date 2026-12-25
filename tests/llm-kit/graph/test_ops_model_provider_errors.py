@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import stat
 import sys
+from datetime import datetime, timezone
 
 import pytest
 
+import codex_catalog_fixture as catalog_fixture
 from llm_kit.adapters import codex_command
 from llm_kit.adapters.codex_backend import CodexCliBackend, CodexRunError
 from llm_kit.dispatch.invoke import STDERR_TAIL_CHARS
@@ -26,7 +29,24 @@ STDERR = ("ERROR: unexpected status 400 Bad Request: invalid_json_schema: schema
 def fake_codex(directory, stderr_text: str) -> str:
     path = directory / "codex-fake"
     (directory / "codex-fake.stderr").write_text(stderr_text, encoding="utf-8")
-    path.write_text('#!/bin/sh\ncat >/dev/null\ncat "$0.stderr" >&2\nexit 1\n', encoding="utf-8")
+    (directory / "codex-fake.models.json").write_text(
+        json.dumps(catalog_fixture.printed([catalog_fixture.model("mock/model")])),
+        encoding="utf-8",
+    )
+    catalog_fixture.write_cache(
+        directory / "codex-home",
+        catalog_fixture.cache(
+            [catalog_fixture.model("mock/model")],
+            fetched_at=datetime.now(timezone.utc),
+        ),
+    )
+    path.write_text(
+        '#!/bin/sh\n'
+        'if [ "$1" = "--version" ]; then echo "codex-cli 0.178.0"; exit 0; fi\n'
+        'if [ "$1" = "debug" ] && [ "$2" = "models" ]; then cat "$0.models.json"; exit 0; fi\n'
+        'cat >/dev/null\ncat "$0.stderr" >&2\nexit 1\n',
+        encoding="utf-8",
+    )
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     return str(path)
 
@@ -46,6 +66,7 @@ def project(tmp_path, monkeypatch):
 
 def call_with_codex(project, tmp_path, monkeypatch, stderr_text: str):
     monkeypatch.setenv(codex_command.CODEX_EXECUTABLE_ENV, fake_codex(tmp_path, stderr_text))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
     codex_command.reset_detection_cache()
     mock = MockBackendFactory(responses=["unused"])
 
