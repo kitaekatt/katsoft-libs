@@ -2,6 +2,19 @@
 
 Each released version has one entry. The quality bar is in the repository's root `AGENTS.md`, "Quality bar". An entry records which bar lines pass for the pieces that version adds or changes.
 
+## 2.2.0
+
+Adds `llm-kit image generate` for OpenAI-compatible image endpoints in the model-endpoints registry. Requests support top-level and stable-diffusion.cpp prompt-embedded seeds, require dimensions that are positive multiples of 16, check the returned PNG dimensions, and write atomically. Cost consent applies before dispatch.
+
+- Line 1: pass; `ImageGenerationError`, `generate_image`, and `IMAGE_GENERATION_REQUEST_V1` are documented and listed in `public-surface.json`.
+- Line 2: pass; package version is `2.2.0` and this entry records the change.
+- Line 3: pass; `tests/llm-kit/test_image_generation.py` exercises registry parsing, both seed shapes, success, invalid size, HTTP errors, and modality refusals.
+- Line 4: pass; tests use a local synthetic HTTP server and generic endpoint labels.
+- Line 5: pass; no example changes.
+- Line 6: pass; `image_generation_request.v1.json` describes the request and is validated by the HTTP contract test.
+- Line 7: pass; the image generation path is not adopted by a client in this change.
+- Line 8: pass; endpoint modality and consent checks run before dispatch; modality refusal is covered by tests.
+
 ## 2.1.0
 
 Usage reserves now express a routing preference instead of consuming actual quota. An otherwise eligible entry with a positive measured balance at or below its reserve stays available; the reserve changes pacing and ordering only. A measured zero balance or observed quota/credit halt still blocks it. See the [usage override contract](../../docs/reference/llm-kit-formats.md#user-usage-overrides-llm-kitmodel-overridesv1) for the precise declaration and consult ordering. This supersedes the reserve-based hard block introduced in 1.51.0.

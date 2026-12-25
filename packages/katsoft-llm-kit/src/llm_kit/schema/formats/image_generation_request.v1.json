@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "llm-kit.image-generation-request/v1",
+  "title": "llm-kit OpenAI-compatible image generation request",
+  "description": "Image request object sent by llm-kit. Contract: docs/reference/llm-kit-formats.md.",
+  "type": "object",
+  "required": ["model", "prompt", "size", "n"],
+  "properties": {
+    "model": {"type": "string", "minLength": 1},
+    "prompt": {"type": "string"},
+    "size": {"type": "string", "minLength": 3},
+    "n": {"const": 1},
+    "seed": {"type": "integer"}
+  },
+  "additionalProperties": false
+}

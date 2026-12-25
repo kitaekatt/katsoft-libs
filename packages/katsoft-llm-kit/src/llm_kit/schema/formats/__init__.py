@@ -73,6 +73,7 @@ __all__ = [
     "GRAPH_CATALOG_V1",
     "GRAPH_CATALOG_V2",
     "GRAPH_LABELS_V1",
+    "IMAGE_GENERATION_REQUEST_V1",
     "MODEL_OVERRIDES_V1",
     "USAGE_VERDICTS_V1",
     "CLAUDE_HOST_USAGE_V1",
@@ -114,6 +115,7 @@ GRAPH_CATALOG_V1 = "llm-kit.graph-catalog/v1"
 GRAPH_CATALOG_V2 = "llm-kit.graph-catalog/v2"
 #: One cache entry of inferred graph labels: the answer of one labelling request and the calls that made it.
 GRAPH_LABELS_V1 = "llm-kit.graph-labels/v1"
+IMAGE_GENERATION_REQUEST_V1 = "llm-kit.image-generation-request/v1"  # OpenAI-compatible image request body.
 #: The user usage policy, separate from registry definitions and cost consent.
 MODEL_OVERRIDES_V1 = "llm-kit.model-overrides/v1"
 #: The session-pinned usage cache, including observed halt provenance.
@@ -141,6 +143,7 @@ SCHEMA_FILES = {
     GRAPH_CATALOG_V1: "graph-catalog.v1.schema.json",
     GRAPH_CATALOG_V2: "graph-catalog.v2.schema.json",
     GRAPH_LABELS_V1: "graph-labels.v1.schema.json",
+    IMAGE_GENERATION_REQUEST_V1: "image_generation_request.v1.json",
     MODEL_OVERRIDES_V1: "model-overrides.v1.schema.json",
     USAGE_VERDICTS_V1: "usage-verdicts.v1.schema.json",
     CLAUDE_HOST_USAGE_V1: "claude-host-usage.v1.schema.json",

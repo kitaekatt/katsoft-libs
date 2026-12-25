@@ -1,5 +1,11 @@
 # llm-kit shared file formats
 
+## Image generation request (`llm-kit.image-generation-request/v1`)
+
+`llm_kit.adapters.image_generation.generate_image()` sends this object to the configured image endpoint's `/images/generations` route. The schema is `image_generation_request.v1.json`, exposed as `IMAGE_GENERATION_REQUEST_V1` by `llm_kit.schema.formats`.
+
+The object requires `model`, `prompt`, `size` (`WIDTHxHEIGHT`) and `n: 1`. A top-level seed style adds the optional integer `seed`. The `sd_cpp` seed style adds the seed to the prompt in the server's `<sd_cpp_extra_args>` extension instead. No other request properties are sent.
+
 ## User usage overrides (`llm-kit.model-overrides/v1`)
 
 The user file is `model-overrides.yaml` under the neutral config directory.

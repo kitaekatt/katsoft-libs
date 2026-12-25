@@ -442,6 +442,8 @@ def _adapter_for(entry: Any) -> Optional[str]:
 
 def _entry_json(entry: Any) -> dict[str, Any]:
     result = {"kind": entry.kind, "model": entry.model, "name": entry.name}
+    if getattr(entry, "output", "text") == "image":
+        result["output"] = "image"
     if getattr(entry, "model_family", None) is not None:
         # model is null: the newest listed member of the family is resolved at dispatch.
         result["model_family"] = entry.model_family

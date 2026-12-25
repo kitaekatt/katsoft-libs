@@ -166,6 +166,8 @@ def create_backend(
     config = load_model_config(project_root=root)
     name = endpoint or default_endpoint_name(config)
     entry = _harness_entry(name, config=config, project_root=root)
+    if entry is not None and getattr(entry, "output", "text") == "image":
+        raise EndpointResolveError(f"endpoint '{name}' is configured for image output; use `llm-kit image generate`")
     if entry is not None and entry.kind == HARNESS_KIND:
         return harness_selection(
             name, entry, model=model, project_root=root, build=_default_harness_backend, cwd=cwd
@@ -207,6 +209,8 @@ def create_transport_backend(
     config = load_model_config(project_root=root)
     name = endpoint or default_endpoint_name(config)
     entry = _harness_entry(name, config=config, project_root=root)
+    if entry is not None and getattr(entry, "output", "text") == "image":
+        raise EndpointResolveError(f"endpoint '{name}' is configured for image output; use `llm-kit image generate`")
     if entry is not None and entry.kind == HARNESS_KIND:
         raise EndpointResolveError(
             f"entry '{name}' is a {entry.harness} harness entry; this caller "

@@ -46,6 +46,8 @@ the schema can grow additively)::
                                             #   | unsupported (see "Effort delivery")
         key_env: <ENV VAR>                  # optional; omitted = keyless
         key_file: <path>                    # optional bare-value credential file
+        output: text | image                # optional output kind; omitted = text
+        seed_style: top-level | sd_cpp      # optional image seed wire style; omitted = top-level
         frontdoor: true                     # optional; base_url IS an llm-scripting-kit
                                             #   front door and `model` is the NAME sent to it
         frontdoor_group: <group>            # optional, frontdoor entries only; the routing
@@ -201,6 +203,10 @@ class EndpointEntry:
     such an entry has ``model`` None, and the concrete id is the newest listed
     member of the family in the Codex catalogue at selection time
     (:mod:`llm_kit.dispatch.model_resolution`). Every other entry has a ``model``.
+
+    ``output`` is ``text`` (default) or ``image``. Image entries are excluded
+    from text backend creation. ``seed_style`` is the image seed wire style:
+    ``top-level`` (default) or ``sd_cpp``.
     """
 
     id: str
@@ -227,6 +233,8 @@ class EndpointEntry:
     endpoint: Optional[str] = None
     frontdoor_group: Optional[str] = None
     model_family: Optional[str] = None
+    output: str = "text"
+    seed_style: str = "top-level"
 
 
 @dataclass(frozen=True)
@@ -869,9 +877,25 @@ def load_endpoint_registry(
             effort_style, effort_style_declared = parse_effort_style(
                 raw, source=f"model-endpoints registry '{path}'", entry_id=key, notes=notes
             )
+            output = raw.get("output", "text")
+            if output not in ("text", "image"):
+                notes.append(f"{entry_source} has invalid 'output' ({output!r}); expected text or image; entry skipped")
+                continue
+            seed_style = raw.get("seed_style", "top-level")
+            if seed_style not in ("top-level", "sd_cpp"):
+                notes.append(f"{entry_source} has invalid 'seed_style' ({seed_style!r}); expected top-level or sd_cpp; entry skipped")
+                continue
             frontdoor = parse_frontdoor(
                 raw, source=f"model-endpoints registry '{path}'", entry_id=key, notes=notes
             )
+            routing = parse_routing(
+                raw, source=f"model-endpoints registry '{path}'", entry_id=key, notes=notes
+            )
+            if output == "image" and routing is not None:
+                notes.append(
+                    f"{entry_source} declares 'routing' for image output; image endpoints cannot be routed; entry skipped"
+                )
+                continue
             conserve_spec, conserve_omitted = _conserve_fields(
                 raw, source=f"model-endpoints registry '{path}'", entry_id=key
             )
@@ -906,9 +930,7 @@ def load_endpoint_registry(
                 family=family,
                 conserve_usage=conserve_spec,
                 conserve_usage_omitted=conserve_omitted,
-                routing=parse_routing(
-                    raw, source=f"model-endpoints registry '{path}'", entry_id=key, notes=notes
-                ),
+                routing=routing,
                 frontdoor=frontdoor,
                 frontdoor_group=parse_frontdoor_group(
                     raw,
@@ -917,6 +939,8 @@ def load_endpoint_registry(
                     entry_id=key,
                     notes=notes,
                 ),
+                output=str(output),
+                seed_style=str(seed_style),
                 billing_mode=parse_billing_mode(
                     raw, source=f"model-endpoints registry '{path}'", entry_id=key, notes=notes
                 ),

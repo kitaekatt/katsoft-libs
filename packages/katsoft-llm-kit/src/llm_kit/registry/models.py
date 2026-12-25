@@ -798,10 +798,14 @@ def _registry_endpoint(ep_name: str) -> Optional[dict]:
             f"endpoint '{ep_name}' has an invalid {entry.kind} entry without a "
             "transport base_url"
         )
+    if entry.output == "image":
+        raise EndpointResolveError(f"endpoint '{ep_name}' is configured for image output; use `llm-kit image generate`")
     delivery = resolve_effort_style(entry)
     return {
         "name": entry.id,
         "base_url": entry.base_url,
+        "output": entry.output,
+        "seed_style": entry.seed_style,
         "key_env": entry.key_env,  # None unless the entry declares one
         "key_file": entry.key_file,
         "models": {entry.id: {"slug": entry.model}},

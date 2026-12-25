@@ -53,6 +53,7 @@ EXIT_USAGE = 2
 GROUPS = {
     "account": "Credential status, source lookup and key storage.",
     "completion": "One configured completion, the request schema and JSON repair.",
+    "image": "Generate pictures from configured image endpoints.",
     "models": "Configured endpoints, reachability, pacing verdicts and routing.",
     "jobs": "Run, inspect, resume and resolve durable agent jobs.",
     "pipeline": "Drive a leased pipeline run's execution ledger.",
@@ -135,6 +136,8 @@ def _run_group(group: str, rest: Sequence[str]) -> int:
         from llm_kit.cli.account import run  # noqa: PLC0415
     elif group == "completion":
         from llm_kit.cli.completion import run  # noqa: PLC0415
+    elif group == "image":
+        from llm_kit.cli.image import run  # noqa: PLC0415
     elif group == "models":
         from llm_kit.cli.models import run  # noqa: PLC0415
     elif group == "jobs":

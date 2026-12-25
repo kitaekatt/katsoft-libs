@@ -67,9 +67,9 @@ class TestVerbMap:
 
 
 
-    def test_the_groups_are_the_eleven_in_the_design(self, final_mods):
+    def test_the_groups_include_image_generation(self, final_mods):
         assert list(final_mods.cli.GROUPS) == [
-            "account", "completion", "models", "jobs", "pipeline", "frontdoor", "local", "consent", "graph",
+            "account", "completion", "image", "models", "jobs", "pipeline", "frontdoor", "local", "consent", "graph",
             "relay", "runs",
         ]
 
@@ -114,7 +114,7 @@ class TestRouting:
 
 class TestUsageTokens:
     def test_group_parsers_name_llm_kit_and_the_group(self, final_mods, capsys):
-        for group in ("account", "completion", "models", "jobs", "pipeline", "local", "consent", "graph", "relay"):
+        for group in ("account", "completion", "image", "models", "jobs", "pipeline", "local", "consent", "graph", "relay"):
             out = run(final_mods.cli.main, [group, "--help"], capsys)
             assert out.code == 0 and f"usage: llm-kit {group}" in out.out, group
 
