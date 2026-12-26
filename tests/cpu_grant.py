@@ -1,8 +1,19 @@
 """CPU rule for test runs: a job takes its maximum on a free machine and its minimum when busy."""
 from __future__ import annotations
 
+import os
+
 MAX_WORKERS = 4
 MIN_WORKERS = 2
+
+
+def load_1min() -> float:
+    """Return the 1-minute load average, or 0.0 (a free machine) where the system has none.
+
+    Windows has no load average (``os.getloadavg`` does not exist there).
+    """
+    getloadavg = getattr(os, "getloadavg", None)
+    return 0.0 if getloadavg is None else getloadavg()[0]
 
 
 def grant_workers(load1: float, cores: int, requested: int | None) -> int:

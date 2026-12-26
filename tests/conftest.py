@@ -9,7 +9,7 @@ import tempfile
 
 import pytest
 
-from cpu_grant import grant_workers
+from cpu_grant import grant_workers, load_1min
 
 
 @pytest.fixture(autouse=True)
@@ -25,7 +25,7 @@ if sys.pycache_prefix is None:
 
 def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
     """`-n auto` starts the CPU grant, not one worker per core."""
-    return grant_workers(os.getloadavg()[0], os.cpu_count() or 1, None)
+    return grant_workers(load_1min(), os.cpu_count() or 1, None)
 
 
 # xdist's own tryfirst pytest_cmdline_main copies numprocesses into
@@ -38,7 +38,7 @@ def pytest_cmdline_main(config: pytest.Config) -> None:
     requested = config.option.numprocesses
     if not isinstance(requested, int) or requested < 1:
         return
-    load1, cores = os.getloadavg()[0], os.cpu_count() or 1
+    load1, cores = load_1min(), os.cpu_count() or 1
     granted = grant_workers(load1, cores, requested)
     if granted < requested:
         reason = f"1-min load {load1:.1f} > {cores} cores" if load1 > cores else f"maximum is {granted}"
