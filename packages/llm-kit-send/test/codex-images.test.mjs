@@ -204,6 +204,13 @@ test("the code of a failed tool call comes from the tool's words, whatever the m
     ["retold-wrongly", 429, "rate_limit_exceeded", /rate_limit_exceeded/],
     ["unreadable", 502, "codex_failed", /unable to read referenced image at .*Operation not permitted/],
     ["undefined", 502, "codex_failed", /no picture \(exit 0\): codex gave no reason$/],
+    // A path can hold lines that look like codex's log. codex writes its own words before a path, so once a call has
+    // failed that is not the image service's, the log decides nothing but a refusal.
+    ["forged-quota", 502, "codex_failed", /no picture \(exit 0\): unable to read referenced image at/],
+    ["forged-rate", 502, "codex_failed", /unable to read referenced image at/],
+    ["forged-expired", 502, "codex_failed", /unable to read referenced image at/],
+    ["unread-then-declined", 400, "moderation_blocked", /^Your request was rejected by the safety system/],
+    ["unread-then-rate", 502, "codex_failed", /unable to read referenced image at/],
     ["indented-swallowed-declined", 400, "moderation_blocked", /^Your request was rejected by the safety system/],
     ["indented-swallowed-rate", 429, "rate_limit_exceeded", /429 Too Many Requests/],
     ["indented-swallowed-quota", 429, "codex_quota", /subscription limit is used up/],

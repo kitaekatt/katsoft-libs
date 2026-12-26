@@ -156,6 +156,10 @@ The code of a failed image call comes from what the image tool answered, which C
 says of it: that model can lose a tool's error and answer only `undefined`. So each run has Codex log its failed tool
 calls, and nothing else, to its stderr (`RUST_LOG`); the line holds the image service's status and body.
 
+A file path that the model names is printed as it is, so a prompt can make it look like more of that log. So when any
+failed call is not the image service's (a file the run may not read, for example), the answer is 400 for a refusal and
+otherwise 502 with the tool's words: never a spent limit, too many requests or a lost login.
+
 To keep refusals of this route in the reply cache, add `CODEX_IMAGES_URL` to the cache's `hosts`.
 
 Codex runs in an empty temporary folder, with its shell tool, web search, apps, plugins, sub-agents and skills turned

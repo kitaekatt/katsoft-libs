@@ -269,28 +269,33 @@ function noPicture(work: Work, events: readonly any[], log: string, code: number
     ...events.flatMap((event) => event.type === "error" ? [event.message] : []),
   ];
   const said = events.flatMap((event) => event.item?.type === "agent_message" && !NO_REASON.test(event.item.text) ? [event.item.text] : []);
-  // "image generation failed: ..." is what the image service answered. Other words of the tool can hold a path the model
-  // took from the prompt, so they are shown and decide nothing.
+  // "image generation failed: ..." is what the image service answered; codex prints its body quoted, on one line. Other
+  // words of the tool can hold a path the model took from the prompt, printed as it is, with line breaks and text that
+  // reads as more of the log. codex writes its own words before a path, so once any failed call is not the service's, the
+  // log decides nothing but a refusal, which only declines the request that forged it.
   const failed = toolErrors(log);
   const service = failed.filter((error) => error.startsWith("image generation "));
-  const told = service.length ? service : failed.length ? faults : [...faults, ...said];
+  const doubted = service.length < failed.length;
+  const told = doubted ? [...service, ...faults] : service.length ? service : [...faults, ...said];
   // An answer can quote the prompt, and the words of the prompt decide nothing. Only a prompt that holds such words is
   // taken out: a short one is also a part of other words.
   const { prompt } = work.job;
   const all = told.join(" ");
   const quotable = [DECLINED, SPENT, BUSY, SIGNED_OUT].some((pattern) => pattern.test(prompt));
   const words = (quotable ? all.split(prompt).join(" ") : all).replace(/\s+/g, " ").trim();
-  const shown = (service.length || !failed.length ? words : failed.join(" ")).slice(0, 600);
+  const shown = (doubted ? failed.join(" ") : words).slice(0, 600);
   if (DECLINED.test(words)) {
     const sentence = "Your request was rejected by the safety system.";
     const at = words.search(/your request was rejected by the safety system/i);
     return failure(400, "moderation_blocked", (at >= 0 ? words.slice(at) : `${sentence} ${words}`).slice(0, 600));
   }
+  const noPictureAnswer = (): Response => failure(502, "codex_failed",
+    `codex made no picture (exit ${code}): ${shown || stderr.replace(/\s+/g, " ").trim().slice(-300) || "codex gave no reason"}`);
+  if (doubted) return noPictureAnswer();
   if (SPENT.test(words)) return failure(429, "codex_quota", `the Codex subscription limit is used up: ${shown}`);
   if (BUSY.test(words)) return failure(429, "rate_limit_exceeded", `too many requests on the Codex subscription: ${shown}`);
   if (SIGNED_OUT.test(words)) return signedOut(work.login.home, shown);
-  return failure(502, "codex_failed",
-    `codex made no picture (exit ${code}): ${shown || stderr.replace(/\s+/g, " ").trim().slice(-300) || "codex gave no reason"}`);
+  return noPictureAnswer();
 }
 
 /** The first picture in a run's folder. */
