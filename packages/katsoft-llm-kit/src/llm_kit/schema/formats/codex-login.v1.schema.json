@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "llm-kit.codex-login/v1",
+  "title": "Codex login, as llm-kit carries it",
+  "description": "The part of a Codex auth.json that llm-kit relies on in the login string LLM_KIT_CODEX_LOGIN: `codex-login-1.` and the unpadded base64url form of the file's bytes. The Codex CLI owns the file, so other keys are allowed and ignored. Written in llm-scripting-kit.json-schema-subset/v1. Contract: docs/reference/llm-kit-formats.md.",
+  "type": "object",
+  "properties": {
+    "auth_mode": {"enum": ["chatgpt", null]},
+    "OPENAI_API_KEY": {"type": "null"},
+    "tokens": {
+      "type": "object",
+      "properties": {"refresh_token": {"type": "string", "minLength": 1}},
+      "required": ["refresh_token"],
+      "additionalProperties": true
+    }
+  },
+  "required": ["tokens"],
+  "additionalProperties": true
+}

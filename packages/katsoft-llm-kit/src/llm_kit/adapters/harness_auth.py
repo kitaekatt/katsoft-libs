@@ -32,7 +32,10 @@ callers treat as spend). Reasons name fields and variables, never secret values.
 * ``codex_auth``: asks Codex itself, in the run's working directory and environment,
   launched through ``resolve_cli`` (so a Windows ``codex.cmd`` shim runs). An auth
   environment variable gives METERED (or UNKNOWN for ``CODEX_ACCESS_TOKEN`` alone)
-  before anything runs. Then two fast commands:
+  before anything runs. With ``LLM_KIT_CODEX_LOGIN`` set, the commands run on that
+  login's own home (:func:`llm_kit.adapters.codex_login.codex_environment`); a string
+  or ``CODEX_HOME`` that cannot be used is UNKNOWN, with the reason. Then two fast
+  commands:
 
   1. ``codex login status`` (codex writes its one line to stderr; both streams are
      read). "Logged in using ChatGPT" continues; "Logged in using an API key" is
@@ -64,6 +67,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Tuple
 
 from llm_kit.adapters.claude_env import _claude_child_env
+from llm_kit.adapters.codex_login import CodexLoginError, codex_environment
 from llm_kit.adapters.claude_command import (
     CLAUDE_EXECUTABLE_ENV,
     ClaudeExecutableError,
@@ -321,6 +325,13 @@ def codex_auth(
             return HarnessAuth(METERED, f"{name} is set")
     if env.get(CODEX_AUTH_ENV[2]):
         return HarnessAuth(UNKNOWN, f"{CODEX_AUTH_ENV[2]} is set: not proven subscription")
+    try:
+        # A login string gets its own CODEX_HOME, so a new string is a new cache key.
+        env = codex_environment(env)
+    except CodexLoginError as exc:  # never raises; the message holds no part of the string
+        return HarnessAuth(UNKNOWN, str(exc))
+    except OSError as exc:
+        return HarnessAuth(UNKNOWN, f"the Codex login home could not be written ({type(exc).__name__})")
     secrets = "\0".join(env.get(name) or "" for name in CODEX_AUTH_ENV)
     key = (
         str(cwd),

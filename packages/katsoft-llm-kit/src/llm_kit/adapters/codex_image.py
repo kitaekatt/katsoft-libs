@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import shutil
 from pathlib import Path
@@ -33,6 +34,7 @@ from typing import Any, NamedTuple, Optional, Sequence
 
 from llm_kit.adapters import codex_catalog, codex_command
 from llm_kit.adapters.claude_runner import run_cli_streaming
+from llm_kit.adapters.codex_login import codex_environment
 from llm_kit.completion.halt import AgentTimeoutError
 from llm_kit.registry.model_endpoints import EndpointEntry
 from llm_kit.registry.model_family import resolve_in_snapshot
@@ -85,8 +87,10 @@ def make_picture(
     model or effort is not in the Codex catalogue, and ``CodexExecutableError``
     for a wrong ``LLM_KIT_CODEX_EXECUTABLE``.
     """
+    env = codex_environment(os.environ)
+    home = codex_catalog.codex_home(env)
     resolved = resolve_in_snapshot(
-        codex_catalog.read_codex_catalog(cwd), entry_id=entry.id,
+        codex_catalog.read_codex_catalog(cwd, env=env), entry_id=entry.id,
         **({"model_family": entry.model_family} if entry.model_family else {"model": entry.model}),
     )
     argv = codex_command.build_codex_exec_argv(
@@ -100,15 +104,15 @@ def make_picture(
         try:
             _, stderr, returncode = run_cli_streaming(
                 argv, _request(prompt, width, height, len(references)), cwd, log_prefix="[codex image]",
-                timeout_s=timeout, label="codex exec", hard_stop_markers=(), stdout_lines=lines,
+                timeout_s=timeout, label="codex exec", hard_stop_markers=(), stdout_lines=lines, env=env,
             )
         except AgentTimeoutError as exc:
             raise CodexImageError(f"codex made no picture in {timeout:g} seconds") from exc
         events = _events("".join(lines))
-        data = _first_picture(_thread_folder(events))
+        data = _first_picture(_thread_folder(events, home))
     finally:
         # The caller writes the one copy that stays; a run that was stopped keeps none.
-        _remove(_thread_folder(_events("".join(lines))))
+        _remove(_thread_folder(_events("".join(lines)), home))
     if data is None:
         said = _words(events)
         words = said[:600] or stderr.strip()[-300:] or "it gave no reason"
@@ -144,7 +148,7 @@ def _events(stdout: str) -> list[dict[str, Any]]:
     return events
 
 
-def _thread_folder(events: list[dict[str, Any]]) -> Optional[Path]:
+def _thread_folder(events: list[dict[str, Any]], home: Path) -> Optional[Path]:
     """Where Codex keeps the pictures of this run.
 
     The folder is read and removed, so the id from the stream must be a plain
@@ -153,7 +157,7 @@ def _thread_folder(events: list[dict[str, Any]]) -> Optional[Path]:
     thread = next((event.get("thread_id") for event in events if event.get("type") == "thread.started"), None)
     if not isinstance(thread, str) or not _PLAIN_ID.fullmatch(thread):
         return None
-    return codex_catalog.codex_home() / "generated_images" / thread
+    return home / "generated_images" / thread
 
 
 def _first_picture(folder: Optional[Path]) -> Optional[bytes]:

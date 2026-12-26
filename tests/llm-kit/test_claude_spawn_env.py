@@ -407,8 +407,9 @@ EXCEPTIONS = {
     ("adapters/claude_runner.py", "_end_child"): "runs taskkill to end a child and its processes on Windows",
     ("adapters/codex_command.py", "_detect_codex_uncached"): (
         "`codex --version` probe of the installed Codex CLI: not a Claude child; it inherits the "
-        "environment as the Codex backend it detects does"
+        "environment as the Codex backend it detects does, without the Codex login string"
     ),
+    ("adapters/codex_login.py", "_sign_in"): "`codex login` in a temporary home: not a Claude child",
     ("bootstrap_guard.py", "reexec_under_plugin_venv"): (
         "re-executes the current Python program under the plugin's virtual environment: the same "
         "program, not a Claude child"

@@ -52,6 +52,7 @@ from llm_kit.registry.model_family import REASON_CATALOG_UNVERIFIED, CatalogSnap
 from . import codex_catalog, codex_command, usage_sources
 from llm_kit.completion import halt
 from .claude_runner import run_cli_streaming
+from .codex_login import codex_environment
 from .capabilities import (
     _CODEX_TEXT_ONLY_CATALOG_DROP,
     _CODEX_TEXT_ONLY_CATALOG_SET,
@@ -498,6 +499,7 @@ class CodexCliBackend:
                 log_prefix=opts.log_prefix,
                 timeout_s=timeout_s,
                 label="codex exec",
+                env=codex_environment(os.environ),
                 # No live stderr kill. The runner's default marker set is
                 # claude's vocabulary, which codex does not speak, and the
                 # codex markers in `halt` are inferred rather than observed --

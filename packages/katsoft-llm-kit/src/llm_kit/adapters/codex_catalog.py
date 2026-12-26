@@ -26,6 +26,7 @@ from typing import Callable, Mapping, Optional, Sequence
 
 from llm_kit.adapters import codex_command
 from llm_kit.adapters.claude_runner import run_cli_streaming
+from llm_kit.adapters.codex_login import codex_environment
 from llm_kit.completion.halt import AgentTimeoutError
 from llm_kit.registry.model_family import (
     DEFAULT_MAX_AGE,
@@ -94,7 +95,8 @@ def read_codex_catalog(
     ``argv_prefix`` is the codex launch prefix (default:
     :func:`llm_kit.adapters.codex_command.resolve_codex_cli`, which honours
     ``LLM_KIT_CODEX_EXECUTABLE``); ``env`` the child environment (default: this
-    process's) and the source of ``CODEX_HOME``; ``now`` the acceptance time
+    process's), as :func:`llm_kit.adapters.codex_login.codex_environment` passes it
+    on, and the source of ``CODEX_HOME``; ``now`` the acceptance time
     (default: the current UTC time, taken after the reads); ``max_age`` the
     freshness limit. ``runner`` is the subprocess seam.
 
@@ -121,9 +123,9 @@ def read_codex_catalog(
                 f"{codex_command.CODEX_EXECUTABLE_ENV} to its absolute path",
             )
     prefix = [str(part) for part in prefix]
-    home = codex_home(env)
+    child_env = codex_environment(os.environ if env is None else env)
+    home = codex_home(child_env)
     cache_path = home / CACHE_FILENAME
-    child_env = dict(env) if env is not None else None
 
     def attempt() -> CatalogSnapshot:
         before = _identity(_read_cache(cache_path))

@@ -43,10 +43,13 @@ from typing import Optional
 from llm_kit.registry.consent import env_name_key
 from llm_kit.registry.cost import billing_diverting_hits as _billing_diverting_hits  # noqa: F401 -- re-export for pipeline.execution, which may not import registry
 
+#: Holds a Codex subscription login as one string (``llm_kit.adapters.codex_login``).
+CODEX_LOGIN_ENV = "LLM_KIT_CODEX_LOGIN"
+
 #: Removed from every Claude child. ``CLAUDECODE`` marks a process as running
 #: inside Claude Code; a ``claude`` started from inside a Claude Code session
-#: must not inherit it.
-_ALWAYS_REMOVED = ("CLAUDECODE",)
+#: must not inherit it. The Codex login string is a credential of another CLI.
+_ALWAYS_REMOVED = ("CLAUDECODE", CODEX_LOGIN_ENV)
 
 
 def _claude_child_env(
@@ -58,10 +61,10 @@ def _claude_child_env(
 ) -> dict[str, str]:
     """The environment of a ``claude`` child process: the one definition.
 
-    The child gets the parent's whole environment except ``CLAUDECODE``, plus
-    the spawn path's own additions. It is not an allow-list: the CLI needs
-    varied sign-in, proxy, certificate, profile and claudx variables, and an
-    allow-list would break sign-in on some machines.
+    The child gets the parent's whole environment except ``CLAUDECODE`` and
+    ``LLM_KIT_CODEX_LOGIN``, plus the spawn path's own additions. It is not an
+    allow-list: the CLI needs varied sign-in, proxy, certificate, profile and
+    claudx variables, and an allow-list would break sign-in on some machines.
 
     Names compare as the platform compares them
     (:func:`llm_kit.registry.consent.env_name_key`): in any case on Windows, so
@@ -94,9 +97,9 @@ def _claude_child_env(
             overlay), set after the removals.
 
     Returns:
-        A new ``dict``: ``base`` without ``CLAUDECODE`` and without any name
-        that starts with one of ``remove_prefixes`` and is not in ``keep``,
-        updated with ``extra``.
+        A new ``dict``: ``base`` without ``CLAUDECODE``, ``LLM_KIT_CODEX_LOGIN``
+        and any name that starts with one of ``remove_prefixes`` and is not in
+        ``keep``, updated with ``extra``.
 
     Raises:
         ValueError: ``extra`` names a variable this call removes.

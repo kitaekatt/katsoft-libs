@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from typing import Iterable, Mapping, Optional, Sequence, Tuple, Union
 
 from llm_kit.adapters._cmd_shell import check_cmd_argv
+from llm_kit.adapters.claude_env import CODEX_LOGIN_ENV
 
 CODEX_EXECUTABLE = "codex"
 
@@ -232,6 +233,7 @@ def _detect_codex_uncached(*, timeout: float) -> CodexDetection:
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             timeout=timeout,
+            env={name: value for name, value in os.environ.items() if name != CODEX_LOGIN_ENV},
         )
     except subprocess.TimeoutExpired:
         return CodexDetection(

@@ -17,6 +17,7 @@ Groups, and where each legacy command now lives:
 ``pipeline``    the content-pipeline command adapters (``create-run``,
                 ``register-units``, ``claim``, ``renew``, ``accept``, ``fail``,
                 ``halt``, ``clear-halt``, ``status``) mounted on a ledger
+``login``       a Codex login of its own as one string for a server (``login codex``)
 ``frontdoor``   llm-scripting-kit ``frontdoor`` (every argument is the front
                 door's own)
 ``local``       llm-scripting-kit ``swapper`` and ``acceptance``
@@ -56,6 +57,7 @@ GROUPS = {
     "image": "Generate pictures from configured image endpoints.",
     "models": "Configured endpoints, reachability, pacing verdicts and routing.",
     "jobs": "Run, inspect, resume and resolve durable agent jobs.",
+    "login": "Sign in to a harness login of its own and print it for a server.",
     "pipeline": "Drive a leased pipeline run's execution ledger.",
     "frontdoor": "Run the OpenAI-compatible fill-first front door.",
     "local": "The local llama-swap model swapper and acceptance runs.",
@@ -142,6 +144,8 @@ def _run_group(group: str, rest: Sequence[str]) -> int:
         from llm_kit.cli.models import run  # noqa: PLC0415
     elif group == "jobs":
         from llm_kit.cli.jobs import run  # noqa: PLC0415
+    elif group == "login":
+        from llm_kit.cli.login import run  # noqa: PLC0415
     elif group == "pipeline":
         from llm_kit.cli.pipeline import run  # noqa: PLC0415
     elif group == "local":

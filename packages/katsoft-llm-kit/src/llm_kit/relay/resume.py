@@ -82,6 +82,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 from llm_kit.adapters.claude_env import _claude_child_env
 from llm_kit.adapters.claude_command import check_batch_shim_argv
 from llm_kit.adapters.claude_stream import StreamVerdict, parse_stream_line
+from llm_kit.adapters.codex_login import codex_environment
 from llm_kit.relay.mailbox import LeaseLost, Mailbox
 
 #: The environment variable that tags a resume child with its lease id.
@@ -523,7 +524,9 @@ class ResumeRunner:
         job = active.job
         argv = build_codex_app_server_argv(root=job.cwd, sandbox="workspace-write", network=False, hooks=False,
                                            argv_prefix=self._codex_prefix)
-        app = C2.CodexAppServer(argv, cwd=job.cwd, env=child_env(job.tag), client_name="llm-kit-relay-resume")
+        # Before child_env: the Claude child rule that it applies drops the login string.
+        app = C2.CodexAppServer(argv, cwd=job.cwd, env=child_env(job.tag, codex_environment(os.environ)),
+                                client_name="llm-kit-relay-resume")
 
         def stop() -> None:
             app.close(grace_s=0.5)

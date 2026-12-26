@@ -135,7 +135,8 @@ variable; the library never falls back to PATH in that case. Unset, the tool is 
 
 ## Harness logins
 
-llm-kit uses the sign-in of the Claude and Codex command-line tools and stores no credential.
+llm-kit uses the sign-in of the Claude and Codex command-line tools. The one credential that it writes
+to disk is a Codex login string that you give it (below).
 `llm_kit.adapters.harness_auth` asks each tool who pays: `subscription`, `metered` or `unknown`.
 `unknown` counts as spend.
 
@@ -172,9 +173,44 @@ Limits:
 
 ### Codex on a server
 
-A ChatGPT login is the file `auth.json` in `CODEX_HOME`. Sign in with `codex login` on a machine with
-a browser, then copy that file into a `CODEX_HOME` of the server's own. Make one copy for each
-server, on storage that Codex can write, because Codex renews the login in the file.
+The normal way is to sign in on the server, once:
+
+```bash
+CODEX_HOME=<folder on a disk that lasts> codex login --device-auth
+```
+
+Codex keeps the login in `auth.json` in that folder and renews it in place. Set the same
+`CODEX_HOME` for your program.
+
+When you cannot sign in on the server, export a login on your machine and import it there.
+
+1. On your machine, send the output into your secret store or a file that only you can read:
+
+   ```bash
+   (umask 077; llm-kit login codex > codex-login.txt)
+   ```
+
+   This signs in to a new login in a temporary `CODEX_HOME`, so it is never a copy of your
+   `~/.codex`, and removes that folder. It refuses to write to a terminal. `--device-auth` signs in
+   with a code in a browser on another device. The string holds no API key: the command sets
+   `OPENAI_API_KEY` to null, so the key that a browser sign-in also gets does not go to the server.
+2. On the server, set `LLM_KIT_CODEX_LOGIN` to the string from your secret store, and set
+   `CODEX_HOME` to a folder on a disk that lasts. It must not be `~/.codex` or a folder inside it.
+
+llm-kit writes the login to `<CODEX_HOME>/login-<hash of the string>` the first time it starts
+Codex, and uses that folder from then on. A new string gets a new folder. llm-kit removes neither.
+It refuses a string that is not a ChatGPT subscription login, also one made by hand from your
+`~/.codex`: a server needs a login of its own.
+
+- The disk must last. Codex renews the login in its folder. llm-kit can only write the login as it
+  was at sign-in again, and Codex may no longer accept that one.
+- Make one login for each server.
+- Run one process at a time on a server's home.
+- llm-kit takes `LLM_KIT_CODEX_LOGIN` out of the environment of the `codex` and `claude` processes
+  that it starts itself. Every other process that your program or llm-kit starts inherits it, so
+  take it out of their environment.
+- llm-kit's usage readings for Codex and the relay's list of Codex sessions look in `~/.codex`, not
+  in the login's folder.
 
 ### Codex access tokens
 

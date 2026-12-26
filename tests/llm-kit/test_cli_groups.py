@@ -69,8 +69,8 @@ class TestVerbMap:
 
     def test_the_groups_include_image_generation(self, final_mods):
         assert list(final_mods.cli.GROUPS) == [
-            "account", "completion", "image", "models", "jobs", "pipeline", "frontdoor", "local", "consent", "graph",
-            "relay", "runs",
+            "account", "completion", "image", "models", "jobs", "login", "pipeline", "frontdoor", "local", "consent",
+            "graph", "relay", "runs",
         ]
 
 

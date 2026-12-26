@@ -105,8 +105,25 @@ Some llm-kit files have readers in more than one language. Each of these formats
 | `llm-kit.claude-host-usage/v1` | `claude-host-usage.v1.schema.json` | `llm_kit.adapters.usage_sources`, `llm_kit.cli.models` | `tests/llm-kit/test_claude_host_usage.py` (reader shapes) |
 | `llm-kit.claude-process-usage-cache/v1` | `claude-process-usage-cache.v1.schema.json` | `llm_kit.adapters.usage_sources` | `tests/llm-kit/test_claude_process_usage.py` (cache reader and writer) |
 | `llm-kit.codex-model-catalog/v1` | `codex-model-catalog.v1.schema.json` | `llm_kit.adapters.codex_catalog` (read only; the Codex CLI writes it) | `tests/llm-kit/test_codex_catalog.py` (reader shapes) |
+| `llm-kit.codex-login/v1` | `codex-login.v1.schema.json` | `llm_kit.adapters.codex_login` (`llm-kit login codex` writes it) | `tests/formats/codex-login/cases.json` (`accepted`, `refused`) |
 
 `llm_kit.schema.formats.load_schema(format_id)` returns a schema. `llm_kit.schema.formats.SCHEMA_FILES` maps each format id to its file. The file's `$id` is the format id.
+
+## Codex login (`llm-kit.codex-login/v1`)
+
+A Codex ChatGPT login as one string, the value of `LLM_KIT_CODEX_LOGIN`: `codex-login-1.` and the unpadded base64url form of the bytes of an `auth.json`. `llm-kit login codex` writes it (`llm_kit.adapters.codex_login`; package README, "Harness logins"). The Codex CLI owns `auth.json`, so the schema, `codex-login.v1.schema.json` (`CODEX_LOGIN_V1`), covers only what llm-kit relies on and lets other keys through.
+
+A reader refuses, before it writes anything:
+
+- a string of another form;
+- bytes that are no JSON object;
+- a non-null `OPENAI_API_KEY`, also beside tokens;
+- an `auth_mode` that is present, not null and not `chatgpt` (without a mode it is `chatgpt`);
+- no non-empty string `tokens.refresh_token`.
+
+The message names `llm-kit login codex` as the way to a good string, and holds no part of the string. An empty variable counts as unset. With the string, `CODEX_HOME` must be named and lie outside `~/.codex`. The login gets the home `<CODEX_HOME>/login-<first 16 hex digits of the sha256 of the exact string>`: an existing folder is used as it is, because Codex renews the login in it; a missing one is written complete to a temporary sibling (folder 0700, `auth.json` 0600, the string's bytes) and renamed. A writer that loses the rename removes its own temporary folder and uses the winner's. Nothing is replaced or removed otherwise. The string reaches no child process, message, log or record.
+
+These rules are for the string only: a home where a person signed in with a browser holds an API key beside its tokens and stays a good login.
 
 ## Rules for every reader
 

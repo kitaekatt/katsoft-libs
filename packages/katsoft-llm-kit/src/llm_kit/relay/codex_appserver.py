@@ -4,7 +4,8 @@ The client owns one app-server child (its own process group), speaks the
 newline-delimited JSON-RPC dialect measured in plan-codex.md E-K0..E-K12 (no
 ``jsonrpc`` field), and exposes only what the Codex channel needs: start or
 resume a thread under a verified policy, run one turn at a time, interrupt,
-close.  It is standard library only.
+close.  Beyond the standard library it imports only ``codex_environment``, which
+gives the child the home of a Codex login string (``llm_kit.adapters.codex_login``).
 
 Safety stance (a remotely triggered turn never runs unsandboxed and never waits
 on an approval nobody can answer):
@@ -45,6 +46,8 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence
+
+from llm_kit.adapters.codex_login import codex_environment
 
 __all__ = [
     "AppServerEvent",
@@ -332,6 +335,7 @@ class CodexAppServer:
                 "codex app-server client supports POSIX only (process groups are not measured on Windows)")
         if self._proc is not None:
             raise CodexAppServerError("start() was already called")
+        self._env = codex_environment(os.environ if self._env is None else self._env)
         self._proc = subprocess.Popen(
             self._argv, cwd=self._cwd, env=self._env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -521,7 +525,7 @@ class CodexAppServer:
         notion of a temporary directory."""
         roots = [os.path.realpath(policy.cwd)]
         if not policy.exclude_tmp:
-            child_env = self._env if self._env is not None else os.environ
+            child_env = self._env if self._env is not None else os.environ  # start() sets it
             for tmp in ("/tmp", child_env.get("TMPDIR")):
                 if tmp:
                     real = os.path.realpath(tmp)
