@@ -25,6 +25,7 @@ An application can now stop `llm-kit image generate` with a Codex entry, and can
 - Line 8: pass; tests assert that a stop ends the stand-in and its child, during the run and during each preflight call, and leaves no picture, picture folder or temporary file. For the logins: `test_harness_auth.py` asserts every `metered` case of a token sign-in; `test_codex_login.py` asserts that each start of Codex gets the login's home and not the string, that a Claude child never gets it, that a refused string writes nothing and appears in no error, the folder and file modes, the refusal of a `CODEX_HOME` in `~/.codex`, and that a failed or stopped export prints nothing and removes its temporary home; the shared cases in `tests/formats/codex-login/cases.json` fix the import rules for every language.
 - Check with codex-cli 0.174.0, no model call (a local server that never answers as the model provider): a stopped command left none of `codex` and the `git` processes it had started, and exited 143 and 130.
 - Live Claude suite (`docs/reference/package-release.md` step 4, `adapters/` changed) on Claude Code 2.1.354: 10 passed. An earlier run of the same day gave 9 passed, 1 failed: in `test_haiku_labels_the_story_file_completely_and_a_follow_up_is_pinned` the model's answer did not fit the answer schema (edge labels of the wrong type).
+- Live Claude suite again after the token and login changes (`adapters/` and `relay/resume.py` changed) on Claude Code 2.1.354: 10 passed.
 
 ## 2.3.0
 
