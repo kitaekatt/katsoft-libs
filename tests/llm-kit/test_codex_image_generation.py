@@ -208,12 +208,31 @@ def test_the_run_reads_its_own_folder_and_no_user_config_or_project_document(cod
     assert Path(run["cwd"]).parent == folder and Path(values(argv, "-C")[0]) == Path(run["cwd"])
     assert folder != tmp_path.resolve() and tmp_path.resolve() not in folder.parents[:1]
     assert not folder.exists()
-    assert "--ignore-user-config" in argv and "features.shell_tool=false" in argv
-    assert "features.view_image=false" in argv  # the other tool of codex that reads a file the model names
-    assert "project_doc_max_bytes=0" in argv  # no AGENTS.md of the directory steers the run
+    assert "--ignore-user-config" in argv
     assert not any("network_access=true" in part for part in argv)
     assert 'approval_policy="never"' in argv  # nobody, a reviewer model included, can approve a step out of the sandbox
     assert argv[argv.index("-m") + 1] == "gpt-6.2-sol" and "model_reasoning_effort=low" in argv
+
+
+#: A prompt can hold a stranger's words, so a picture run has no tool but the image tool: not the signed-in person's
+#: connected apps, no web search. These are the settings that `@katsoft/llm-kit-send` gives for the same.
+TOOLS_OFF = (
+    'web_search="disabled"', "features.shell_tool=false", "features.apps=false", "features.plugins=false",
+    "features.remote_plugin=false", "features.multi_agent=false", "features.hooks=false", "features.browser_use=false",
+    "features.computer_use=false", "features.goals=false", "features.view_image=false", "features.shell_snapshot=false",
+    "agents.enabled=false", "skills.include_instructions=false", "skills.bundled.enabled=false",
+    "project_doc_max_bytes=0", 'instructions="You only relay one request to the image tool."', 'model_provider="openai"',
+)
+
+
+def test_the_run_has_no_tool_but_the_image_tool(codex, tmp_path):
+    assert generate(tmp_path / "kite.png") == 0
+    argv = codex.runs()[0]["argv"]
+    settings = values(argv, "-c")
+    assert [setting for setting in TOOLS_OFF if setting not in settings] == []
+    keys = [setting.split("=", 1)[0] for setting in settings]
+    assert sorted(keys) == sorted(set(keys))  # no setting twice
+    assert "--ignore-rules" in argv  # nothing of the user's rules either
 
 
 @pytest.mark.parametrize("version", ["0.173.9", "0.99.0", "made-up"])
@@ -241,6 +260,7 @@ def test_a_picture_leaves_no_saved_codex_session_and_other_runs_are_as_before(co
     text_run = build_codex_exec_argv(root=tmp_path, argv_prefix=["codex"])
     assert "--ephemeral" not in text_run and values(text_run, "-s") == ["workspace-write"]
     assert not any("permissions" in part for part in text_run)
+    assert "--ignore-rules" not in text_run and not set(TOOLS_OFF) & set(text_run)
 
 
 def test_the_copy_in_the_codex_home_is_removed_and_other_threads_are_kept(codex, tmp_path):

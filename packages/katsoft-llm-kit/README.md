@@ -268,6 +268,10 @@ system files that Codex needs, write nothing and use no network. A file that the
 name (your users' pictures, another run's folder, a picture in the Codex home) is not read, and the run
 makes no picture. Text runs of the Codex backend are not changed.
 
+A picture run also has no tool but the image tool: no shell, web search, connected apps, plugins,
+sub-agents, hooks, browser, computer use, goals or skills. It reads no user configuration, rules or
+project document, so neither your connected apps nor a web search is in reach of a prompt.
+
 - **Version:** a codex older than 0.174.0 is not run for pictures.
 - **Checked:** codex 0.174.0 on macOS. Linux and Windows were not run.
 - **Still readable:** system folders. On macOS `/System/Library` frameworks, `/usr/lib`, `/usr/share`,

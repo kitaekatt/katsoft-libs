@@ -347,6 +347,7 @@ def build_codex_exec_argv(
     extra_config: Iterable[str] = (),
     argv_prefix: Optional[Sequence[str]] = None,
     ignore_user_config: bool = False,
+    ignore_rules: bool = False,
     codex_config: Optional[dict[str, str]] = None,
     image_paths: Sequence[PathLike] = (),
     ephemeral: bool = False,
@@ -356,7 +357,7 @@ def build_codex_exec_argv(
     Emitted shape (stdin ``-`` is ALWAYS last, so the prompt rides stdin and
     never argv)::
 
-        <prefix> exec [--ignore-user-config] [--ephemeral] [-s <sandbox>]
+        <prefix> exec [--ignore-user-config] [--ignore-rules] [--ephemeral] [-s <sandbox>]
             -c windows.sandbox="unelevated"                 # Windows only
             -c sandbox_workspace_write.network_access=true|false
                                       # -s workspace-write: always; true/false
@@ -397,6 +398,9 @@ def build_codex_exec_argv(
     ``$CODEX_HOME/config.toml`` (so no user MCP server, plugin or provider
     entry), while auth still comes from ``CODEX_HOME``.
 
+    ``ignore_rules`` emits ``--ignore-rules``: codex then loads no execpolicy
+    ``.rules`` file of the user or the project.
+
     ``ephemeral`` emits ``--ephemeral``: codex saves no session files of the run.
 
     ``argv_prefix=None`` resolves the launcher via :func:`resolve_codex_cli`
@@ -425,6 +429,8 @@ def build_codex_exec_argv(
     argv.append("exec")
     if ignore_user_config:
         argv.append("--ignore-user-config")
+    if ignore_rules:
+        argv.append("--ignore-rules")
     if ephemeral:
         argv.append("--ephemeral")
     if sandbox is not None:

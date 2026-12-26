@@ -13,9 +13,11 @@ What the image tool decides, not the request:
 * It takes no seed and no quality setting.
 * It takes at most :data:`MOST_REFERENCES` reference pictures.
 
-The run reads no user configuration and no project document and has no shell
-tool. The prompt goes in on stdin, never in the argv. The run is ephemeral:
-Codex saves no session of it.
+The run reads no user configuration, no rules and no project document, and has
+no tool but the image tool: a prompt can hold a stranger's words, so neither the
+signed-in person's connected apps nor a web search is in its reach. The prompt
+goes in on stdin, never in the argv. The run is ephemeral: Codex saves no
+session of it.
 
 The image tool takes file paths, and a prompt can hold the words of an
 application's users. So the run works in a folder of its own under a Codex
@@ -51,12 +53,25 @@ MOST_REFERENCES = 5
 #: The first codex that was checked to hold the image tool's file reads to the run's permission profile.
 OLDEST = (0, 174, 0)
 
+#: Beside these, the run denies sub-agents (``native_subagents``).
 _CONFIG = (
+    'model_provider="openai"',
+    'web_search="disabled"',
     "features.shell_tool=false",
+    "features.apps=false",
+    "features.plugins=false",
+    "features.remote_plugin=false",
+    "features.hooks=false",
+    "features.browser_use=false",
+    "features.computer_use=false",
+    "features.goals=false",
     "features.view_image=false",  # codex's other tool that reads a file the model names
-    'default_permissions="llm_kit"',
+    "features.shell_snapshot=false",
+    "skills.include_instructions=false",
+    "skills.bundled.enabled=false",
     "project_doc_max_bytes=0",
     'instructions="You only relay one request to the image tool."',
+    'default_permissions="llm_kit"',
 )
 _PLAIN_ID = re.compile(r"[0-9a-f-]{36}", re.IGNORECASE)
 _PICTURE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
@@ -126,7 +141,7 @@ def make_picture(
         readable = f'{{":minimal"="read", {json.dumps(str(folder), ensure_ascii=False)}="read"}}'
         argv = codex_command.build_codex_exec_argv(
             root=work, model=resolved.model, effort=effort, sandbox=None, network=False, ignore_user_config=True,
-            json_events=True, codex_config={"approval_policy": "never"},
+            ignore_rules=True, native_subagents="deny", json_events=True, codex_config={"approval_policy": "never"},
             extra_config=(*_CONFIG, f"permissions.llm_kit.filesystem={readable}"), image_paths=attached, ephemeral=True,
         )
         lines: list[str] = []
