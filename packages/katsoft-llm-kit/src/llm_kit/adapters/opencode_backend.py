@@ -29,7 +29,6 @@ automatic re-dispatch.
 from __future__ import annotations
 
 import json
-import os
 import sys
 import time
 from collections.abc import Mapping
@@ -37,7 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, ClassVar, Optional
 
-from .harness_adapters import OPENCODE_AGENT, OPENCODE_HARNESS, OpencodeAdapter
+from .harness_adapters import OPENCODE_AGENT, OPENCODE_HARNESS, OpencodeAdapter, _opencode_child_env
 from llm_kit.registry.model_endpoints import HARNESS_KIND, EndpointEntry
 from llm_kit.completion import halt
 from .claude_runner import AgentTimeoutError, run_cli_streaming
@@ -431,7 +430,7 @@ def _confined_opencode_env(
     permissions so ``--auto`` cannot approve an external path or delegate to an
     agent with a looser policy.
     """
-    env = dict(os.environ if base_env is None else base_env)
+    env = _opencode_child_env(base_env)
     raw = env.get(_INLINE_CONFIG_ENV, "").strip()
     if raw:
         try:

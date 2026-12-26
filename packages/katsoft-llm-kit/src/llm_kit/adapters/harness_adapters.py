@@ -18,9 +18,10 @@ import os
 from pathlib import Path
 import shutil
 from dataclasses import dataclass
-from typing import ClassVar, Optional, Sequence, Union
+from typing import ClassVar, Mapping, Optional, Sequence, Union
 
 from llm_kit.adapters import codex_catalog, codex_command
+from llm_kit.adapters.claude_env import CODEX_LOGIN_ENV
 from llm_kit.registry.model_endpoints import HARNESS_KIND, EndpointEntry
 from llm_kit.registry.model_family import (
     ModelResolutionError,
@@ -331,6 +332,14 @@ class CodexAdapter(HarnessAdapter):
     def is_available(self) -> bool:
         """Use the Codex presence detector, without a model run."""
         return bool(codex_command.detect_codex().available)
+
+
+def _opencode_child_env(base: Optional[Mapping[str, str]] = None) -> dict[str, str]:
+    """``base`` (default: this process's) as every ``opencode`` child gets it: without the Codex login string.
+
+    OpenCode is an agent that runs commands, so it could read a login and repeat it.
+    """
+    return {name: value for name, value in (os.environ if base is None else base).items() if name != CODEX_LOGIN_ENV}
 
 
 def resolve_opencode_cli() -> Optional[tuple[str, ...]]:

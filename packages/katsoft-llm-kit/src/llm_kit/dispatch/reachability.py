@@ -52,7 +52,7 @@ from llm_kit.adapters import codex_command
 from llm_kit.adapters.claude_command import resolve_claude_cli
 from llm_kit.adapters.claude_env import _claude_child_env
 from llm_kit.adapters.account import EndpointProbe, get_authenticated, probe_endpoint
-from llm_kit.adapters.harness_adapters import resolve_opencode_cli
+from llm_kit.adapters.harness_adapters import _opencode_child_env, resolve_opencode_cli
 
 DEFAULT_VERIFY_TIMEOUT_S = 5.0
 """Short on purpose. A caller reaching for ``--verify`` or ``probe`` is asking
@@ -275,7 +275,7 @@ def check_harness(harness: Optional[str], *, timeout: float = DEFAULT_VERIFY_TIM
         prefix = resolve_opencode_cli()
         if prefix is None:
             return Reachability(status=STATUS_UNREACHABLE, checked="cli-version", detail="`opencode` not found on PATH")
-        return _run_version_probe(list(prefix), label="opencode", timeout=timeout, env=dict(os.environ))
+        return _run_version_probe(list(prefix), label="opencode", timeout=timeout, env=_opencode_child_env())
     # claude
     # A misconfigured LLM_KIT_CLAUDE_EXECUTABLE raises ClaudeExecutableError
     # naming the variable (as detect_codex does for its twin) rather than
@@ -301,7 +301,7 @@ def _check_codex(*, timeout: float) -> Reachability:
 
 
 def _run_version_probe(argv: List[str], *, label: str, timeout: float, env: Dict[str, str]) -> Reachability:
-    """``<argv> --version`` with ``env``: the Claude child environment for claude, the parent's for opencode."""
+    """``<argv> --version`` with ``env``: the Claude child environment for claude, the OpenCode one for opencode."""
     shown = f"{label} --version"
     try:
         proc = subprocess.run(

@@ -27,8 +27,10 @@ from llm_kit.adapters import codex_catalog, codex_command, codex_image, codex_lo
 from llm_kit.adapters.claude_env import _claude_child_env
 from llm_kit.adapters.codex_backend import CodexCliBackend
 from llm_kit.adapters.codex_login import CodexLoginError, codex_environment
+from llm_kit.adapters.opencode_backend import OpencodeCliBackend
 from llm_kit.adapters.harness_auth import SUBSCRIPTION, UNKNOWN, clear_codex_auth_cache, codex_auth
 from llm_kit.completion.types import BackendOptions
+from llm_kit.dispatch.reachability import STATUS_REACHABLE, check_harness
 from llm_kit.registry.model_endpoints import load_endpoint_registry
 from llm_kit.relay import codex_appserver, resume
 from llm_kit.relay.codex_appserver import CodexAppServer
@@ -341,7 +343,17 @@ def test_the_public_names_are_listed_and_documented():
 
 # ---------------------------------------------------------------------------
 # every start of codex: the login's own home, and never the string
+# every start of opencode, an agent that can run commands: never the string
 # ---------------------------------------------------------------------------
+
+OPENCODE = """\
+    import json, os, pathlib, sys
+    with open(pathlib.Path(__file__).parent / "opencode.jsonl", "a") as log:
+        log.write(json.dumps({"argv": sys.argv[1:], "login": "LLM_KIT_CODEX_LOGIN" in os.environ}) + "\\n")
+    if sys.argv[1:] != ["--version"]:
+        sys.stdin.read()
+    print("1.0.0")
+    """
 
 # Answers every codex command llm-kit runs, and records each start.
 STARTS = """\
@@ -377,7 +389,7 @@ STARTS = """\
 
 
 @posix_only
-def test_every_start_of_codex_uses_the_logins_home_and_never_sees_the_string(tmp_path, monkeypatch):
+def test_every_start_of_codex_and_opencode_is_kept_from_the_login_string(tmp_path, monkeypatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     program = bin_dir / "codex"
@@ -451,6 +463,17 @@ def test_every_start_of_codex_uses_the_logins_home_and_never_sees_the_string(tmp
     with pytest.raises(Stop):
         resume.ResumeRunner._run_codex(SimpleNamespace(_codex_prefix=[str(program)]), active, 0.0)
     check("app-server")
+
+    # OpenCode: the version probe and a run.
+    opencode = bin_dir / "opencode"
+    opencode.write_text(f"#!{sys.executable}\n" + textwrap.dedent(OPENCODE), encoding="utf-8")
+    opencode.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    assert check_harness("opencode", timeout=60).status == STATUS_REACHABLE
+    OpencodeCliBackend().complete("system", "user", model="made-up/model", options=BackendOptions(cwd=tmp_path))
+    records = [json.loads(line) for line in (bin_dir / "opencode.jsonl").read_text().splitlines()]
+    assert [record["argv"][0] for record in records] == ["--version", "run"]
+    assert not any(record["login"] for record in records), records
 
     # A new credential is judged anew, in its own home.
     monkeypatch.setenv(VARIABLE, made_up_credential(note="second"))

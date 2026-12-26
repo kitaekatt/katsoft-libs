@@ -206,9 +206,9 @@ It refuses a string that is not a ChatGPT subscription login, also one made by h
   was at sign-in again, and Codex may no longer accept that one.
 - Make one login for each server.
 - Run one process at a time on a server's home.
-- llm-kit takes `LLM_KIT_CODEX_LOGIN` out of the environment of the `codex` and `claude` processes
-  that it starts itself. Every other process that your program or llm-kit starts inherits it, so
-  take it out of their environment.
+- llm-kit takes `LLM_KIT_CODEX_LOGIN` out of the environment of the `codex`, `claude` and
+  `opencode` processes that it starts itself. Git, job contract commands, scorer commands and Python
+  workers keep the variable, because they run your own programs, which may use llm-kit themselves.
 - llm-kit's usage readings for Codex and the relay's list of Codex sessions look in `~/.codex`, not
   in the login's folder.
 
