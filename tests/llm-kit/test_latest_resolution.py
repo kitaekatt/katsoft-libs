@@ -508,6 +508,7 @@ def test_concurrent_fall_throughs_each_dispatch_their_own_re_ranked_model(monkey
         models = fx.extra_models("gpt-6.5-luna") if threading.current_thread().name == "B" else None
         return dataclasses.replace(fx.snapshot(models), cwd=Path(cwd))
 
+    fx.stub_installed_codex(monkeypatch)
     monkeypatch.setattr(codex_catalog, "read_codex_catalog", read)
     sent: dict = {}
 

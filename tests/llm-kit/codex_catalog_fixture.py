@@ -129,14 +129,34 @@ def extra_models(*slugs: str) -> list:
     return remote_models() + [model(slug) for slug in slugs if slug not in known]
 
 
+def stub_installed_codex(monkeypatch: Any) -> None:
+    """Report an installed Codex CLI, so selection does not look for a real program.
+
+    Patches :func:`llm_kit.adapters.codex_command.detect_codex`, the one
+    detector the reachability check and the harness adapter call.
+    """
+    from llm_kit.adapters import codex_command
+
+    detection = codex_command.CodexDetection(
+        available=True,
+        reason=f"codex-cli {CLI_VERSION}",
+        version=codex_command.parse_codex_version(CLI_VERSION),
+        argv_prefix=("codex",),
+    )
+    monkeypatch.setattr(codex_command, "detect_codex", lambda **kwargs: detection)
+
+
 def stub_catalog(monkeypatch: Any, *slugs: str) -> list:
     """Serve :func:`snapshot` (plus ``slugs``) from every catalogue read; returns the read cwds.
 
     Patches :func:`llm_kit.adapters.codex_catalog.read_codex_catalog`, the one
     reader the backend, the adapter and model resolution call. Each snapshot
-    records the directory it was read in, as the real reader's does.
+    records the directory it was read in, as the real reader's does. Also
+    reports Codex as installed (:func:`stub_installed_codex`).
     """
     from llm_kit.adapters import codex_catalog
+
+    stub_installed_codex(monkeypatch)
 
     reads: list = []
 
