@@ -15,6 +15,11 @@ What the image tool decides, not the request:
 
 The run reads no user configuration and no project document, has no shell tool
 and works in a read-only sandbox that no approval can lift. The prompt goes in on stdin, never in the argv.
+The run's picture folder is removed however the run ends, an exception included.
+
+A run with no picture is a decline when its errors or the model's answers hold
+the words of a safety refusal (:data:`_DECLINE`). The prompt and stderr, which
+can repeat it, are never searched.
 """
 from __future__ import annotations
 
@@ -41,10 +46,23 @@ _CONFIG = (
 )
 _PLAIN_ID = re.compile(r"[0-9a-f-]{36}", re.IGNORECASE)
 _PICTURE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
+#: Words with which Codex, its model or the image model refuses a request for safety.
+_DECLINE = re.compile(
+    r"safety system|safety_violations|moderation_blocked|content policy"
+    r"|(?:can['\u2019]t|cannot|unable to) (?:help|assist) with",
+    re.IGNORECASE,
+)
 
 
 class CodexImageError(RuntimeError):
-    """The run made no picture; the message holds what Codex said about it."""
+    """The run made no picture; the message holds what Codex said about it.
+
+    ``declined`` is what Codex said when the request was refused for safety, else ``None``.
+    """
+
+    def __init__(self, message: str, *, declined: Optional[str] = None) -> None:
+        super().__init__(message)
+        self.declined = declined
 
 
 class CodexPicture(NamedTuple):
@@ -76,19 +94,25 @@ def make_picture(
         sandbox="read-only", network=False, ignore_user_config=True, json_events=True,
         codex_config={"approval_policy": "never"}, extra_config=_CONFIG, image_paths=references,
     )
+    lines: list[str] = []
     try:
-        stdout, stderr, returncode = run_cli_streaming(
-            argv, _request(prompt, width, height, len(references)), cwd,
-            log_prefix="[codex image]", timeout_s=timeout, label="codex exec", hard_stop_markers=(),
-        )
-    except AgentTimeoutError as exc:
-        _take_picture(_thread_folder(_events(exc.stdout or "")))
-        raise CodexImageError(f"codex made no picture in {timeout:g} seconds") from exc
-    events = _events(stdout)
-    data = _take_picture(_thread_folder(events))
+        try:
+            _, stderr, returncode = run_cli_streaming(
+                argv, _request(prompt, width, height, len(references)), cwd, log_prefix="[codex image]",
+                timeout_s=timeout, label="codex exec", hard_stop_markers=(), stdout_lines=lines,
+            )
+        except AgentTimeoutError as exc:
+            raise CodexImageError(f"codex made no picture in {timeout:g} seconds") from exc
+        events = _events("".join(lines))
+        data = _first_picture(_thread_folder(events))
+    finally:
+        # The caller writes the one copy that stays; a run that was stopped keeps none.
+        _remove(_thread_folder(_events("".join(lines))))
     if data is None:
-        words = _words(events) or stderr.strip()[-300:] or "it gave no reason"
-        raise CodexImageError(f"codex made no picture (exit {returncode}): {words}")
+        said = _words(events)
+        words = said[:600] or stderr.strip()[-300:] or "it gave no reason"
+        raise CodexImageError(f"codex made no picture (exit {returncode}): {words}",
+                              declined=words if _DECLINE.search(said) else None)
     return CodexPicture(data, resolved.model)
 
 
@@ -131,14 +155,16 @@ def _thread_folder(events: list[dict[str, Any]]) -> Optional[Path]:
     return codex_catalog.codex_home() / "generated_images" / thread
 
 
-def _take_picture(folder: Optional[Path]) -> Optional[bytes]:
-    """The run's first picture. Its folder is removed: the caller writes the one copy that stays."""
+def _first_picture(folder: Optional[Path]) -> Optional[bytes]:
+    """The run's first picture."""
     if folder is None or not folder.is_dir():
         return None
-    try:
-        pictures = sorted(path for path in folder.iterdir() if path.suffix.lower() in _PICTURE_SUFFIXES)
-        return pictures[0].read_bytes() if pictures else None
-    finally:
+    pictures = sorted(path for path in folder.iterdir() if path.suffix.lower() in _PICTURE_SUFFIXES)
+    return pictures[0].read_bytes() if pictures else None
+
+
+def _remove(folder: Optional[Path]) -> None:
+    if folder is not None and folder.is_dir():
         shutil.rmtree(folder)
 
 
@@ -152,7 +178,7 @@ def _words(events: list[dict[str, Any]]) -> str:
             faults.append((event.get("error") or {}).get("message"))
         elif (event.get("item") or {}).get("type") == "agent_message":
             said.append(event["item"].get("text"))
-    return " ".join(" ".join(str(part) for part in (*faults, *said) if part).split())[:600]
+    return " ".join(" ".join(str(part) for part in (*faults, *said) if part).split())
 
 
 __all__ = ["MOST_REFERENCES", "CodexImageError", "CodexPicture", "make_picture"]

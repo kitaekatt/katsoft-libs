@@ -19,6 +19,9 @@ point of this module and must be preserved:
   (deadline or heartbeat), raising the typed :class:`AgentTimeoutError`.
 - A live stderr hard-stop kill: the moment a rate-limit / auth marker appears
   on stderr, the subprocess is killed instead of burning the whole timeout.
+- No path out leaves the child alive. A kill takes the processes below it too:
+  a CLI starts children of its own (and an npm launcher starts the native
+  program), and killing only the direct child leaves those running.
 
 Leaf module: stdlib only. It must not import anything from a consuming
 pipeline so it can sit underneath every backend without a dependency cycle.
@@ -27,6 +30,8 @@ per-call timeout -- are parameters; everything else is shared.
 """
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
 import sys
 import threading
@@ -80,6 +85,73 @@ def looks_like_hard_stop(
     return False
 
 
+def _child_pids() -> dict[int, list[int]]:
+    """Each process's children. From ``/proc`` where there is one (a slim Linux image has no ``ps``)."""
+    pairs: list[tuple[int, int]] = []
+    if os.path.isdir("/proc/self"):
+        for name in os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            try:
+                stat = Path("/proc", name, "stat").read_bytes()
+            except (FileNotFoundError, ProcessLookupError):  # it ended after the listing
+                continue
+            pairs.append((int(name), int(stat.rpartition(b")")[2].split()[1])))
+    else:
+        ps = subprocess.Popen(["ps", "-A", "-o", "pid=,ppid="], stdout=subprocess.PIPE, text=True)
+        listing = ps.communicate()[0]
+        pairs = [(int(pid), int(ppid)) for pid, ppid in map(str.split, listing.splitlines()) if int(pid) != ps.pid]
+    children: dict[int, list[int]] = {}
+    for pid, ppid in pairs:
+        children.setdefault(ppid, []).append(pid)
+    return children
+
+
+def _signal(pid: int, number: int) -> None:
+    try:
+        os.kill(pid, number)
+    except ProcessLookupError:  # it ended on its own
+        pass
+
+
+def _end_processes_below(root: int) -> None:
+    """Kill every process below ``root`` (POSIX), not ``root`` itself.
+
+    Each one is stopped first, and the table is read again until it shows no new
+    one, so none can start another, or lose its parent, while the rest die.
+    """
+    found: list[int] = []
+    while True:
+        children, pending, new = _child_pids(), [root], []
+        while pending:
+            for pid in children.get(pending.pop(), ()):
+                pending.append(pid)
+                if pid not in found:
+                    new.append(pid)
+        if not new:
+            break
+        for pid in new:
+            _signal(pid, signal.SIGSTOP)
+        found += new
+    for pid in found:
+        _signal(pid, signal.SIGKILL)
+
+
+def _end_child(proc: subprocess.Popen) -> None:
+    """Kill ``proc`` and every process below it; a child that already ended is left alone."""
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False)
+        else:
+            _signal(proc.pid, signal.SIGSTOP)  # not waited for yet, so the id is still the child's
+            _end_processes_below(proc.pid)
+    finally:
+        proc.kill()
+    proc.wait(timeout=5)
+
+
 def run_cli_streaming(
     cmd: list[str],
     request: str,
@@ -90,6 +162,7 @@ def run_cli_streaming(
     hard_stop_markers: tuple[str, ...] = HARD_STOP_STDERR_MARKERS,
     label: str = "claude -p",
     env: Mapping[str, str] | None = None,
+    stdout_lines: list[str] | None = None,
 ) -> tuple[str, str, int]:
     """Run a prompt-on-stdin CLI with streamed stderr and a per-call timeout.
 
@@ -114,6 +187,14 @@ def run_cli_streaming(
     carrying that marker substring. On exceeding ``timeout_s`` the subprocess
     is killed and an :class:`AgentTimeoutError` is raised carrying ``cmd``,
     ``elapsed_s``, ``stdout``, and ``stderr``.
+
+    Every kill takes the processes below the subprocess too, and any exception
+    that leaves this function (``KeyboardInterrupt`` included) kills them first.
+    It handles no signal: a signal that ends this process without an exception
+    ends it here as well, so a host that wants its children ended on SIGTERM
+    turns that signal into an exception. A caller that must read the output of a
+    run that an exception cut short passes ``stdout_lines``: each line of stdout
+    is appended to it as it arrives.
     """
     proc = subprocess.Popen(
         cmd,
@@ -129,7 +210,7 @@ def run_cli_streaming(
     )
 
     stderr_chunks: list[str] = []
-    stdout_chunks: list[str] = []
+    stdout_chunks: list[str] = [] if stdout_lines is None else stdout_lines
     hard_stop_hit: list[str] = []
 
     def drain_stderr():
@@ -143,10 +224,7 @@ def run_cli_streaming(
                 and not hard_stop_hit
             ):
                 hard_stop_hit.append(line.strip())
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
+                _end_child(proc)
 
     def drain_stdout():
         assert proc.stdout is not None
@@ -154,68 +232,71 @@ def run_cli_streaming(
             stdout_chunks.append(line)
 
     stderr_thread = threading.Thread(target=drain_stderr, daemon=True)
-    stderr_thread.start()
     stdout_thread = threading.Thread(target=drain_stdout, daemon=True)
-    stdout_thread.start()
-
     try:
-        proc.stdin.write(request)
-        proc.stdin.close()
-    except BrokenPipeError:
-        pass
+        stderr_thread.start()
+        stdout_thread.start()
 
-    start = time.monotonic()
-    last_heartbeat = start
-    while True:
-        # Wait in deadline/heartbeat-sized slices instead of a fixed poll: the
-        # wait wakes exactly when the next action (the per-call timeout or a
-        # heartbeat line) is due. The 1.0s floor keeps a near-zero remainder
-        # from degenerating into a busy spin, and is itself capped at the
-        # deadline remainder so a short (test-sized) timeout is never
-        # overshot by the floor.
-        now = time.monotonic()
-        remaining_deadline = timeout_s - (now - start)
-        remaining_heartbeat = _CLAUDE_HEARTBEAT_S - (now - last_heartbeat)
-        wait_s = max(
-            min(1.0, remaining_deadline),
-            min(remaining_deadline, remaining_heartbeat),
-            0.0,
-        )
         try:
-            proc.wait(timeout=wait_s)
-            break
-        except subprocess.TimeoutExpired:
+            proc.stdin.write(request)
+            proc.stdin.close()
+        except BrokenPipeError:
             pass
-        elapsed = time.monotonic() - start
-        if elapsed > timeout_s:
-            proc.kill()
-            proc.wait(timeout=5)
-            stderr_thread.join(timeout=2)
-            stdout_thread.join(timeout=2)
-            full_stderr = "".join(stderr_chunks)
-            full_stdout = "".join(stdout_chunks)
-            stderr_tail = full_stderr[-2000:] or "<empty>"
-            stdout_tail = full_stdout[-500:] or "<empty>"
-            raise AgentTimeoutError(
-                f"{label} exceeded {timeout_s}s timeout "
-                f"(elapsed {int(elapsed)}s; likely rate-limit backoff "
-                f"at the CLI layer).\n"
-                f"stderr tail:\n{stderr_tail}\n"
-                f"stdout tail:\n{stdout_tail}",
-                cmd=cmd,
-                elapsed_s=int(elapsed),
-                stdout=full_stdout,
-                stderr=full_stderr,
-            )
-        if time.monotonic() - last_heartbeat > _CLAUDE_HEARTBEAT_S:
-            last_heartbeat = time.monotonic()
-            sys.stderr.write(
-                f"{log_prefix} (still running, elapsed {int(elapsed)}s)\n"
-            )
-            sys.stderr.flush()
 
-    stderr_thread.join(timeout=5)
-    stdout_thread.join(timeout=5)
+        start = time.monotonic()
+        last_heartbeat = start
+        while True:
+            # Wait in deadline/heartbeat-sized slices instead of a fixed poll: the
+            # wait wakes exactly when the next action (the per-call timeout or a
+            # heartbeat line) is due. The 1.0s floor keeps a near-zero remainder
+            # from degenerating into a busy spin, and is itself capped at the
+            # deadline remainder so a short (test-sized) timeout is never
+            # overshot by the floor.
+            now = time.monotonic()
+            remaining_deadline = timeout_s - (now - start)
+            remaining_heartbeat = _CLAUDE_HEARTBEAT_S - (now - last_heartbeat)
+            wait_s = max(
+                min(1.0, remaining_deadline),
+                min(remaining_deadline, remaining_heartbeat),
+                0.0,
+            )
+            try:
+                proc.wait(timeout=wait_s)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            elapsed = time.monotonic() - start
+            if elapsed > timeout_s:
+                _end_child(proc)
+                stderr_thread.join(timeout=2)
+                stdout_thread.join(timeout=2)
+                full_stderr = "".join(stderr_chunks)
+                full_stdout = "".join(stdout_chunks)
+                stderr_tail = full_stderr[-2000:] or "<empty>"
+                stdout_tail = full_stdout[-500:] or "<empty>"
+                raise AgentTimeoutError(
+                    f"{label} exceeded {timeout_s}s timeout "
+                    f"(elapsed {int(elapsed)}s; likely rate-limit backoff "
+                    f"at the CLI layer).\n"
+                    f"stderr tail:\n{stderr_tail}\n"
+                    f"stdout tail:\n{stdout_tail}",
+                    cmd=cmd,
+                    elapsed_s=int(elapsed),
+                    stdout=full_stdout,
+                    stderr=full_stderr,
+                )
+            if time.monotonic() - last_heartbeat > _CLAUDE_HEARTBEAT_S:
+                last_heartbeat = time.monotonic()
+                sys.stderr.write(
+                    f"{log_prefix} (still running, elapsed {int(elapsed)}s)\n"
+                )
+                sys.stderr.flush()
+    finally:
+        _end_child(proc)  # nothing to do after a run that ended by itself
+        # Also when an exception leaves: the caller's stdout_lines is then complete.
+        for reader in (stderr_thread, stdout_thread):
+            if reader.is_alive():
+                reader.join(timeout=5)
 
     if hard_stop_hit:
         raise RuntimeError(

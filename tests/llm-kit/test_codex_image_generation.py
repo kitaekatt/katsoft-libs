@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import struct
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,11 +31,14 @@ from llm_kit.registry.model_endpoints import load_endpoint_registry
 from llm_kit.registry.models import EndpointResolveError
 from test_harness_auth import API_KEY_LOGIN, CHATGPT_LOGIN, doctor
 from test_image_generation import _png
+from test_runner_stops_processes import HOLD, assert_ended, end_leftovers, held
 
 THREAD = "01a169d7-9be6-7a73-acdc-e42674bb0079"
 DECLINE = "Your request was rejected by the safety system. safety_violations=[violence]."
+SRC = Path(__file__).resolve().parents[2] / "packages/katsoft-llm-kit/src"
+posix_only = pytest.mark.skipif(os.name == "nt", reason="Windows ends a process without running its handlers")
 
-FAKE = '''
+FAKE = HOLD + '''
 import json, os, pathlib, sys, time
 here = pathlib.Path(__file__).parent
 plan = json.loads((here / "plan.json").read_text())
@@ -41,6 +46,9 @@ args = sys.argv[1:]
 stdin = sys.stdin.read() if args[0] == "exec" else ""
 with (here / "calls.jsonl").open("a") as log:
     log.write(json.dumps({"argv": args, "stdin": stdin, "cwd": os.getcwd()}) + "\\n")
+stage = {"login": "login", "doctor": "doctor", "--version": "version", "debug": "catalogue", "exec": "picture"}[args[0]]
+if plan.get("hold") == stage != "picture":
+    hold(here)
 if args[:2] == ["login", "status"]:
     sys.stderr.write(plan["login"])
 elif args[0] == "doctor":
@@ -56,6 +64,13 @@ else:
         folder = pathlib.Path(os.environ["CODEX_HOME"], "generated_images", plan["thread"])
         folder.mkdir(parents=True)
         (folder / "ig_1.png").write_bytes(bytes.fromhex(plan["picture"]))
+    if plan.get("hold") == stage:
+        sys.stdout.flush()
+        hold(here)
+    if plan.get("echo_prompt"):
+        sys.stderr.write(stdin)
+    if plan.get("event_error"):
+        print(json.dumps({"type": "error", "message": plan["event_error"]}))
     print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": plan["says"]}}))
     if plan.get("error"):
         print(json.dumps({"type": "turn.failed", "error": {"message": plan["error"]}}))
@@ -116,6 +131,7 @@ def codex(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     clear_codex_auth_cache()
     yield FakeCodexProgram(folder, home)
+    end_leftovers(folder)
     clear_codex_auth_cache()
 
 
@@ -223,6 +239,157 @@ def test_a_run_with_no_usable_picture_fails_with_the_words_of_codex(codex, tmp_p
     assert generate(tmp_path / "kite.png") == 1
     assert words in capsys.readouterr().err
     assert not (tmp_path / "kite.png").exists()
+
+
+def reports(capsys) -> tuple[list[dict], str]:
+    """The JSON lines of stdout, and stderr."""
+    captured = capsys.readouterr()
+    return [json.loads(line) for line in captured.out.splitlines()], captured.err
+
+
+@pytest.mark.parametrize("plan", [
+    {"says": "", "error": "Your request was rejected by the Safety System."},
+    {"says": "", "event_error": "400 moderation_blocked", "exit": 1},
+    {"says": "safety_violations=[violence]"},
+    {"says": "That request breaks our Content Policy."},
+    {"says": "I can't help with that."},
+    {"says": "I can\u2019t assist with this picture."},
+    {"says": "I cannot help with that."},
+    {"says": "I am unable to assist with that."},
+])
+def test_a_decline_is_reported_as_one_json_line(codex, tmp_path, capsys, plan):
+    codex.set(picture=None, **plan)
+    words = plan.get("event_error") or plan.get("error") or plan["says"]
+    assert generate(tmp_path / "kite.png") == 1
+    lines, error = reports(capsys)
+    assert lines == [{"protocol": 1, "kind": "image", "status": "declined", "endpoint": "artist", "reason": words}]
+    assert f"codex made no picture (exit {plan.get('exit', 0)}): {words}" in error
+    assert not (tmp_path / "kite.png").exists()
+
+
+@pytest.mark.parametrize("plan", [
+    {"says": "", "error": "usage limit reached", "exit": 1},
+    {"says": "done"},
+    {"says": "I cannot reach the image tool."},
+])
+def test_a_failure_that_is_not_a_decline_prints_nothing_on_stdout(codex, tmp_path, capsys, plan):
+    codex.set(picture=None, **plan)
+    assert generate(tmp_path / "kite.png") == 1
+    assert reports(capsys)[0] == []
+
+
+@pytest.mark.parametrize("plan", [{"error": "usage limit reached", "exit": 1}, {}])
+def test_decline_words_in_the_prompt_are_not_a_decline(codex, tmp_path, capsys, plan):
+    # With no error and no answer, the message ends with stderr, where Codex can repeat the prompt.
+    codex.set(picture=None, says="", echo_prompt=True, **plan)
+    prompt = "a poster about our content policy and safety system"
+    assert main(["image", "generate", "--model", "artist", "--prompt", prompt,
+                 "--output", str(tmp_path / "kite.png")]) == 1
+    lines, error = reports(capsys)
+    assert lines == [] and "codex made no picture" in error
+
+
+def test_a_picture_wins_over_the_words_of_a_decline(codex, tmp_path, capsys):
+    codex.set(says="I can't help with that.", error=DECLINE, exit=1)
+    assert generate(tmp_path / "kite.png") == 0
+    assert [line["status"] for line in reports(capsys)[0]] == ["completed"]
+
+
+def test_a_program_can_tell_a_decline_from_other_failures(codex, tmp_path):
+    entry = load_endpoint_registry().entries["artist"]
+    for says, declined in ((DECLINE, DECLINE), ("done", None)):
+        codex.set(picture=None, says=says)
+        with pytest.raises(ImageGenerationError) as raised:
+            generate_image(entry, "a red kite", tmp_path / "kite.png")
+        assert raised.value.declined == declined
+
+
+# --- a stop signal ------------------------------------------------------------------------
+
+
+def start(output: Path, code: str | None = None) -> subprocess.Popen:
+    """``llm-kit image generate`` in a process of its own; ``code`` runs first in it."""
+    how = ["-m", "llm_kit.cli"] if code is None else ["-c", code]
+    argv = [sys.executable, *how, "image", "generate", "--model", "artist", "--prompt", "a red kite",
+            "--output", str(output)]
+    return subprocess.Popen(argv, env={**os.environ, "PYTHONPATH": str(SRC)}, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+
+
+def finish(cli: subprocess.Popen) -> tuple[int, str, str]:
+    try:
+        out, error = cli.communicate(timeout=60)
+    finally:
+        cli.kill()
+    return cli.returncode, out, error
+
+
+@posix_only
+@pytest.mark.parametrize("stop, status", [("SIGTERM", 143), ("SIGINT", 130)])
+def test_a_stop_during_the_picture_run_ends_codex_and_leaves_nothing(codex, tmp_path, stop, status):
+    codex.set(hold="picture")
+    out_folder = tmp_path / "out"
+    out_folder.mkdir()
+    cli = start(out_folder / "kite.png")
+    pids = held(codex.folder)
+    assert (codex.home / "generated_images" / THREAD / "ig_1.png").exists()  # made, and not yet taken
+    cli.send_signal(getattr(signal, stop))
+    returncode, out, error = finish(cli)
+    assert (returncode, out) == (status, ""), error
+    assert stop in error and "Traceback" not in error
+    assert_ended(pids)
+    assert list(out_folder.iterdir()) == []
+    assert not (codex.home / "generated_images" / THREAD).exists()
+
+
+@posix_only
+@pytest.mark.parametrize("stage", ["login", "doctor", "version", "catalogue"])
+def test_a_stop_during_a_preflight_call_ends_it(codex, tmp_path, stage):
+    codex.set(hold=stage)
+    cli = start(tmp_path / "kite.png")
+    pids = held(codex.folder)
+    cli.send_signal(signal.SIGTERM)
+    returncode, out, error = finish(cli)
+    assert (returncode, out) == (143, ""), error
+    assert_ended(pids)
+    assert codex.runs() == [] and not (tmp_path / "kite.png").exists()
+
+
+#: Runs the command with a SIGTERM to itself at one point of the write.
+STOP_AT = '''
+import os, signal, sys
+from llm_kit.cli import main
+real_open, real_replace = os.open, os.replace
+def opened(path, *args, **kwargs):
+    handle = real_open(path, *args, **kwargs)
+    if str(path).endswith(".tmp"):
+        os.kill(os.getpid(), signal.SIGTERM)
+    return handle
+def replaced(source, target):
+    os.kill(os.getpid(), signal.SIGTERM)
+    real_replace(source, target)
+setattr(os, {"open": "open", "replace": "replace"}["WHERE"], {"open": opened, "replace": replaced}["WHERE"])
+sys.exit(main(sys.argv[1:]))
+'''
+
+
+@posix_only
+def test_a_stop_while_the_picture_is_being_written_removes_the_temporary_file(codex, tmp_path):
+    out_folder = tmp_path / "out"
+    out_folder.mkdir()
+    returncode, out, error = finish(start(out_folder / "kite.png", STOP_AT.replace("WHERE", "open")))
+    assert (returncode, out) == (143, ""), error
+    assert list(out_folder.iterdir()) == []
+
+
+@posix_only
+def test_a_stop_that_comes_as_the_picture_moves_into_place_is_too_late(codex, tmp_path):
+    out_folder = tmp_path / "out"
+    out_folder.mkdir()
+    returncode, out, error = finish(start(out_folder / "kite.png", STOP_AT.replace("WHERE", "replace")))
+    # The status and the file agree: 0 and the picture, never a failure status beside a picture.
+    assert (returncode, json.loads(out)["status"]) == (0, "completed"), error
+    assert [path.name for path in out_folder.iterdir()] == ["kite.png"]
 
 
 def test_a_thread_id_that_is_a_path_is_never_followed(codex, tmp_path, capsys):

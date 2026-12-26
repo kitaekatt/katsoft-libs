@@ -403,6 +403,8 @@ CLAUDE_SITES = {
 
 #: Spawn sites that do not start ``claude``, each with its reason.
 EXCEPTIONS = {
+    ("adapters/claude_runner.py", "_child_pids"): "runs ps to find the processes below a child that it ends",
+    ("adapters/claude_runner.py", "_end_child"): "runs taskkill to end a child and its processes on Windows",
     ("adapters/codex_command.py", "_detect_codex_uncached"): (
         "`codex --version` probe of the installed Codex CLI: not a Claude child; it inherits the "
         "environment as the Codex backend it detects does"

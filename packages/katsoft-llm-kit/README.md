@@ -166,6 +166,39 @@ the size that was asked for. `--reference FILE` attaches a reference picture; re
 An image entry is never used for text: completions and pipelines refuse it, `models describe` reports
 it as `unroutable`, and it is never a review seat.
 
+### A request that Codex declines
+
+A failed run exits 1 and gives its reason on stderr. When Codex made no picture because it refused
+the request for safety, stdout also holds one line:
+
+```json
+{"protocol":1,"kind":"image","status":"declined","endpoint":"codex-image","reason":"I can't help with that."}
+```
+
+Every other failure prints nothing on stdout. The command takes a run for declined when an error or
+an answer of Codex holds `safety system`, `safety_violations`, `moderation_blocked`, `content policy`,
+or `can't`, `cannot` or `unable to` followed by `help with` or `assist with`. It never searches the
+prompt. A run that made a picture is completed, whatever Codex said. An image server has no
+`declined` line. From Python, `ImageGenerationError.declined` holds the words, else `None`.
+
+### Stopping a run
+
+Send SIGTERM or SIGINT to `llm-kit image generate`. Every process that it started ends, the run's
+picture folder and the temporary file are removed, nothing is written to `--output`, and the exit
+status is 143 or 130. A signal that comes as the picture moves into place is too late: the picture
+stays and the status is 0.
+
+SIGKILL runs no handler, so Codex keeps running. A caller that must force a stop kills the process
+group of `llm-kit`, which Codex is in.
+
+Windows ends a process without running its handlers. A Windows caller ends the whole tree with
+`taskkill /T /F /PID <id of llm-kit>`. Nothing is then cleaned up: the run's folder under
+`%CODEX_HOME%\generated_images` and a `.<output name>.<id>.tmp` file beside `--output` can stay.
+`--output` itself is never partly written.
+
+`generate_image()` takes no signal. An exception that leaves it, `KeyboardInterrupt` included, ends
+Codex. A program that wants the same on SIGTERM raises an exception from its own handler.
+
 ## Consent
 
 The library makes no model calls of its own: the code that uses it does, so the library gates

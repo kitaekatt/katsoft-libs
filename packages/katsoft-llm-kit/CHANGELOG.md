@@ -2,6 +2,25 @@
 
 Each released version has one entry. The quality bar is in the repository's root `AGENTS.md`, "Quality bar". An entry records which bar lines pass for the pieces that version adds or changes.
 
+## 2.4.0
+
+An application can now stop `llm-kit image generate` with a Codex entry, and can tell a refusal from a fault.
+
+- SIGTERM or SIGINT ends every process that the command started, removes the run's picture folder and temporary file, writes nothing to `--output`, and exits 143 or 130. A signal that comes as the picture moves into place is ignored. Windows runs no handler: a caller there ends the tree with `taskkill /T /F`.
+- A run with no picture because Codex refused the request for safety prints `{"protocol":1,"kind":"image","status":"declined","endpoint":...,"reason":...}` on stdout and exits 1. The stderr message does not change. `ImageGenerationError.declined` holds the words.
+- `run_cli_streaming`, which the Claude, Codex and OpenCode backends and the Codex catalogue reader also use, now ends the child and every process below it on a timeout, on a hard-stop marker and on any exception that leaves it. Before, a timeout or marker killed only the direct child, and an exception left it running. It takes a new optional `stdout_lines` list.
+- `generate_image()` takes a new optional `before_write` callable.
+- Line 1: pass; `run_cli_streaming`, `generate_image`, `ImageGenerationError` and the `image` command document the new behaviour. No public name is added.
+- Line 2: pass; package version is `2.4.0` (a minor release: the new parameters are optional) and this entry records the change.
+- Line 3: pass; `tests/llm-kit/test_runner_stops_processes.py` calls `run_cli_streaming`, and `tests/llm-kit/test_codex_image_generation.py` stops and calls the command and `generate_image()`, against stand-in programs.
+- Line 4: pass; the prompts and names are generic.
+- Line 5: pass; no example changes.
+- Line 6: pass; no file format changes.
+- Line 7: pass; the Codex route and the runner are updated in place.
+- Line 8: pass; tests assert that a stop ends the stand-in and its child, during the run and during each preflight call, and leaves no picture, picture folder or temporary file.
+- Check with codex-cli 0.174.0, no model call (a local server that never answers as the model provider): a stopped command left none of `codex` and the `git` processes it had started, and exited 143 and 130.
+- Live Claude suite (`docs/reference/package-release.md` step 4, `adapters/` changed) on Claude Code 2.1.354: 9 passed, 1 failed. `test_haiku_labels_the_story_file_completely_and_a_follow_up_is_pinned` failed because the model's answer did not fit the answer schema (edge labels of the wrong type). A failed case blocks the release.
+
 ## 2.3.0
 
 `llm-kit image generate` and `generate_image()` can make a picture with the Codex CLI. A Codex entry in the model-endpoints registry declares `output: image`. On a ChatGPT login the picture is on the subscription, with no API cost; any other login is `metered`, and the default cost consent refuses it before the run. `--reference` (and the `references` parameter) attaches up to 5 reference pictures. A refusal for cost now ends with its reason. An image entry, HTTP or Codex, is `unroutable` in a declaration of text models.

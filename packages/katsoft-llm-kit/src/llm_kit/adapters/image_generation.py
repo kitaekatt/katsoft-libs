@@ -5,12 +5,12 @@ import base64
 import json
 import os
 import struct
-import tempfile
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 from llm_kit.adapters.codex_image import MOST_REFERENCES, CodexImageError, make_picture
 from llm_kit.registry.model_endpoints import HARNESS_KIND, EndpointEntry
@@ -19,13 +19,22 @@ from llm_kit.registry.model_family import ModelResolutionError
 
 
 class ImageGenerationError(RuntimeError):
-    """An image request or returned PNG did not satisfy the generation contract."""
+    """An image request or returned PNG did not satisfy the generation contract.
+
+    ``declined`` is what Codex said when it made no picture because the request
+    was refused for safety, else ``None``. Only the Codex route sets it.
+    """
+
+    def __init__(self, message: str, *, declined: Optional[str] = None) -> None:
+        super().__init__(message)
+        self.declined = declined
 
 
 def generate_image(
     entry: EndpointEntry, prompt: str, output: Path, *, width: int = 1024,
     height: int = 1024, seed: int | None = None, timeout: float = 600,
     references: Sequence[Path] = (), cwd: Optional[Path] = None,
+    before_write: Callable[[], None] = lambda: None,
 ) -> dict[str, Any]:
     """Generate one PNG through an image endpoint and atomically write it.
 
@@ -34,7 +43,10 @@ def generate_image(
     dimensions must be positive multiples of 16; ``seed`` is optional and only
     for a transport; ``timeout`` is the limit in seconds of the request or the
     Codex run; ``references`` are up to 5 reference pictures in order, only for
-    Codex; ``cwd`` is the directory a Codex run works in (default: the current one).
+    Codex; ``cwd`` is the directory a Codex run works in (default: the current one);
+    ``before_write`` is called once, when the picture is complete and about to
+    move to ``output``. An exception before that move leaves ``output`` as it was
+    and no temporary file.
     Returns: metadata used by the CLI completion envelope. ``width`` and
     ``height`` are the size of the picture. A Codex run adds
     ``requested_width``, ``requested_height`` and the ``model`` it resolved:
@@ -42,9 +54,11 @@ def generate_image(
     Raises: ``ImageGenerationError`` for invalid input, transport/API failures,
     malformed responses, a transport's PNG whose dimensions do not match the
     request, a Codex run that made no picture, or a Codex entry whose model or
-    effort is not in the Codex catalogue. It checks no cost: a Codex run is on
+    effort is not in the Codex catalogue. Its ``declined`` tells a refusal for
+    safety from the other failures. It checks no cost: a Codex run is on
     the subscription only when :func:`llm_kit.adapters.harness_auth.codex_auth`
-    says so.
+    says so. An exception from outside (``KeyboardInterrupt``) ends the Codex
+    process and removes the run's picture folder; signals are the caller's.
     """
     if entry.output != "image":
         raise ImageGenerationError(f"endpoint {entry.id!r} is not configured for image output")
@@ -53,8 +67,8 @@ def generate_image(
     if timeout <= 0:
         raise ImageGenerationError("timeout must be positive")
     if entry.kind == HARNESS_KIND:
-        return _generate_with_codex(entry, prompt, output, width=width, height=height, seed=seed,
-                                    timeout=timeout, references=references, cwd=cwd or Path.cwd())
+        return _generate_with_codex(entry, prompt, output, width=width, height=height, seed=seed, timeout=timeout,
+                                    references=references, cwd=cwd or Path.cwd(), before_write=before_write)
     if references:
         raise ImageGenerationError(f"endpoint {entry.id!r} takes no reference pictures; only a codex entry does")
     body: dict[str, Any] = {"model": entry.model, "prompt": prompt, "size": f"{width}x{height}", "n": 1}
@@ -94,13 +108,13 @@ def generate_image(
     actual = _png_size(png, "image server")
     if actual != (width, height):
         raise ImageGenerationError(f"image size {actual[0]}x{actual[1]} does not match requested {width}x{height}")
-    _write(png, output)
+    _write(png, output, before_write)
     return {"width": width, "height": height, "wall_ms": round((time.monotonic() - started) * 1000), "output": str(output.resolve())}
 
 
 def _generate_with_codex(
     entry: EndpointEntry, prompt: str, output: Path, *, width: int, height: int, seed: int | None,
-    timeout: float, references: Sequence[Path], cwd: Path,
+    timeout: float, references: Sequence[Path], cwd: Path, before_write: Callable[[], None],
 ) -> dict[str, Any]:
     if seed is not None:
         raise ImageGenerationError(f"endpoint {entry.id!r} runs on codex, whose image tool takes no seed")
@@ -115,9 +129,9 @@ def _generate_with_codex(
         png, model = make_picture(entry, prompt, width=width, height=height, references=attached,
                                   timeout=timeout, cwd=cwd.resolve())
     except (CodexImageError, ModelResolutionError) as exc:
-        raise ImageGenerationError(str(exc)) from exc
+        raise ImageGenerationError(str(exc), declined=getattr(exc, "declined", None)) from exc
     actual = _png_size(png, "codex")
-    _write(png, output)
+    _write(png, output, before_write)
     return {"width": actual[0], "height": actual[1], "requested_width": width, "requested_height": height,
             "model": model, "wall_ms": round((time.monotonic() - started) * 1000), "output": str(output.resolve())}
 
@@ -129,20 +143,20 @@ def _png_size(png: bytes, source: str) -> tuple[int, int]:
     return width, height
 
 
-def _write(png: bytes, output: Path) -> None:
-    """Write the picture in one step, so a failure leaves no part of a file."""
+def _write(png: bytes, output: Path, before_write: Callable[[], None]) -> None:
+    """Write the picture in one step, so a failure or a stop leaves no part of a file."""
     output.parent.mkdir(parents=True, exist_ok=True)
-    temporary: Path | None = None
+    # Named before it exists, so an exception at any moment can still remove it.
+    temporary = output.parent / f".{output.name}.{uuid.uuid4().hex[:8]}.tmp"
     try:
-        descriptor, temporary_name = tempfile.mkstemp(prefix=f".{output.name}.", suffix=".tmp", dir=output.parent)
-        temporary = Path(temporary_name)
-        with os.fdopen(descriptor, "wb") as stream:
+        with open(temporary, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
             stream.write(png)
+        before_write()
         os.replace(temporary, output)
     except OSError as exc:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
         raise ImageGenerationError(f"cannot write image output {output}: {exc}") from exc
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 __all__ = ["ImageGenerationError", "generate_image"]
