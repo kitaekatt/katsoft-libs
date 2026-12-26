@@ -105,7 +105,7 @@ Some llm-kit files have readers in more than one language. Each of these formats
 | `llm-kit.claude-host-usage/v1` | `claude-host-usage.v1.schema.json` | `llm_kit.adapters.usage_sources`, `llm_kit.cli.models` | `tests/llm-kit/test_claude_host_usage.py` (reader shapes) |
 | `llm-kit.claude-process-usage-cache/v1` | `claude-process-usage-cache.v1.schema.json` | `llm_kit.adapters.usage_sources` | `tests/llm-kit/test_claude_process_usage.py` (cache reader and writer) |
 | `llm-kit.codex-model-catalog/v1` | `codex-model-catalog.v1.schema.json` | `llm_kit.adapters.codex_catalog` (read only; the Codex CLI writes it) | `tests/llm-kit/test_codex_catalog.py` (reader shapes) |
-| `llm-kit.codex-login/v1` | `codex-login.v1.schema.json` | `llm_kit.adapters.codex_login` (`llm-kit login codex` writes it) | `tests/formats/codex-login/cases.json` (`accepted`, `refused`) |
+| `llm-kit.codex-login/v1` | `codex-login.v1.schema.json` | `llm_kit.adapters.codex_login` (`llm-kit login codex` writes it); the TypeScript `@katsoft/llm-kit-send` 0.5.0 and later reads it too | `tests/formats/codex-login/cases.json` (`accepted`, `refused`) |
 
 `llm_kit.schema.formats.load_schema(format_id)` returns a schema. `llm_kit.schema.formats.SCHEMA_FILES` maps each format id to its file. The file's `$id` is the format id.
 
