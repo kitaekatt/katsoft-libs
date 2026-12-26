@@ -20,7 +20,7 @@ An application can now stop `llm-kit image generate` with a Codex entry, and can
 - Line 7: pass; the Codex route and the runner are updated in place.
 - Line 8: pass; tests assert that a stop ends the stand-in and its child, during the run and during each preflight call, and leaves no picture, picture folder or temporary file.
 - Check with codex-cli 0.174.0, no model call (a local server that never answers as the model provider): a stopped command left none of `codex` and the `git` processes it had started, and exited 143 and 130.
-- Live Claude suite (`docs/reference/package-release.md` step 4, `adapters/` changed) on Claude Code 2.1.354: 9 passed, 1 failed. `test_haiku_labels_the_story_file_completely_and_a_follow_up_is_pinned` failed because the model's answer did not fit the answer schema (edge labels of the wrong type). A failed case blocks the release.
+- Live Claude suite (`docs/reference/package-release.md` step 4, `adapters/` changed) on Claude Code 2.1.354: 10 passed. An earlier run of the same day gave 9 passed, 1 failed: in `test_haiku_labels_the_story_file_completely_and_a_follow_up_is_pinned` the model's answer did not fit the answer schema (edge labels of the wrong type).
 
 ## 2.3.0
 
