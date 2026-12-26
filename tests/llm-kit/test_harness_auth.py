@@ -49,14 +49,17 @@ def _fake_resolver(monkeypatch):
 class Spy:
     """A runner that records every call and answers with a fixed result or raises."""
 
-    def __init__(self, *, stdout="", returncode=0, raises=None):
+    def __init__(self, *, stdout="", returncode=0, raises=None, text="", text_rc=0):
         self.stdout, self.returncode, self.raises = stdout, returncode, raises
+        self.text, self.text_rc = text, text_rc
         self.calls: list = []
 
     def __call__(self, argv, **kwargs):
         self.calls.append((argv, kwargs))
         if self.raises is not None:
             raise self.raises
+        if "--text" in argv:
+            return subprocess.CompletedProcess(argv, self.text_rc, stdout=self.text, stderr="")
         return subprocess.CompletedProcess(argv, self.returncode, stdout=self.stdout, stderr="")
 
 
@@ -142,7 +145,7 @@ def test_claude_empty_var_ignored():
     spy = Spy(stdout=claude_status())
     auth = claude_auth({name: "" for name in BILLING_DIVERTING_VARS}, runner=spy)
     assert auth.state == SUBSCRIPTION
-    assert len(spy.calls) == 1
+    assert len(spy.calls) == 2
 
 
 def test_claude_status_subscription_and_call_shape():
@@ -203,10 +206,10 @@ def test_claude_status_failure_unknown(spy):
 )
 def test_claude_first_party_base_url_is_subscription(url):
     # The first-party API URL routes nowhere else: claude.ai auth still bills the subscription.
-    spy = Spy(stdout=claude_status())
+    spy = Spy(stdout=claude_status(), text=f"{LOGIN_LINE}Anthropic base URL: {url}\n")
     auth = claude_auth({"ANTHROPIC_BASE_URL": url}, runner=spy)
     assert auth.state == SUBSCRIPTION
-    assert len(spy.calls) == 1
+    assert len(spy.calls) == 2
 
 
 @pytest.mark.parametrize(
@@ -252,6 +255,99 @@ def test_bg_preflight_uses_the_same_rule(env, hits):
 
     assert claude_bg._billing_diverting_hits(env) == hits
     assert billing_diverting_hits(env) == hits
+
+
+# A base URL that a settings file sets is not in the environment, and the JSON form
+# still says claude.ai; only the text form shows it (Claude Code 2.1.354).
+LOGIN_LINE = "Login method: Claude Max account\n"
+
+
+def test_claude_login_behind_a_settings_proxy_is_metered():
+    text = f"{LOGIN_LINE}Anthropic base URL: https://{TOKEN}@proxy.invalid\n"
+    auth = claude_auth({}, runner=Spy(stdout=claude_status(), text=text))
+    assert auth.state == METERED
+    assert "base URL" in auth.reason and TOKEN not in auth.reason
+
+
+def test_claude_login_keeps_account_lines_it_has_not_seen():
+    text = f"{LOGIN_LINE}Organization: Example\nEmail: someone@example.invalid\n"
+    assert claude_auth({}, runner=Spy(stdout=claude_status(), text=text)).state == SUBSCRIPTION
+
+
+def test_claude_login_without_the_text_form_is_unknown():
+    assert claude_auth({}, runner=Spy(stdout=claude_status(), text_rc=1)).state == UNKNOWN
+
+
+# ---------------------------------------------------------------------------
+# A long-lived token (`claude setup-token`) in CLAUDE_CODE_OAUTH_TOKEN
+# ---------------------------------------------------------------------------
+
+TOKEN_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
+TOKEN_LINE = f"Auth token: {TOKEN_VAR}\n"
+
+
+def token_status(**fields) -> str:
+    return json.dumps({"loggedIn": True, "authMethod": "oauth_token", "apiProvider": "firstParty", **fields})
+
+
+@pytest.mark.parametrize(
+    ("text", "source"),
+    [
+        (TOKEN_LINE, TOKEN_VAR),
+        (f"Auth token: {TOKEN_VAR}_FILE_DESCRIPTOR\n", f"{TOKEN_VAR}_FILE_DESCRIPTOR"),
+        (TOKEN_LINE + "Proxy: http://proxy.invalid:3128\nAdditional CA cert(s): /etc/ca.pem\n", TOKEN_VAR),
+    ],
+    ids=["variable", "descriptor", "network-proxy"],
+)
+def test_claude_long_lived_token_is_subscription(text, source):
+    env = {TOKEN_VAR: TOKEN}
+    spy = Spy(stdout=token_status(), text=text)
+    auth = claude_auth(env, runner=spy)
+    assert auth.state == SUBSCRIPTION
+    assert source in auth.reason and TOKEN not in auth.reason
+    assert [argv for argv, _ in spy.calls] == [
+        ["claude", "auth", "status"], ["claude", "auth", "status", "--text"],
+    ]
+    assert spy.calls[1][1]["env"] == env
+
+
+@pytest.mark.parametrize(
+    ("text", "seen"),
+    [
+        ("Auth token: ANTHROPIC_AUTH_TOKEN\n", "ANTHROPIC_AUTH_TOKEN"),
+        (f"Auth token: {TOKEN_VAR} \u00b7 not in use\nAPI key: ANTHROPIC_API_KEY\n", "auth token source"),
+        ("Profile: env-quad \u00b7 org example\n", "auth token source"),
+        (TOKEN_LINE + f"Anthropic base URL: https://{TOKEN}@proxy.invalid\n", "base URL"),
+        (TOKEN_LINE + "Anthropic base URL: https://api.anthropic.com\n", "base URL"),
+        (TOKEN_LINE + f"Gateway: {TOKEN}\n", "Gateway"),
+        (TOKEN_LINE + f"{TOKEN}\n", "<unrecognized>"),
+        (f"Auth token: {TOKEN}\n", "<unrecognized>"),
+        ("", "auth token source"),
+    ],
+    ids=["auth-token", "not-in-use", "federation", "proxy-url", "first-party-url-line",
+         "unknown-line", "unknown-bare-line", "odd-source", "empty"],
+)
+def test_claude_other_token_sources_are_metered(text, seen):
+    auth = claude_auth({}, runner=Spy(stdout=token_status(), text=text))
+    assert auth.state == METERED
+    assert seen in auth.reason and TOKEN not in auth.reason
+
+
+@pytest.mark.parametrize(
+    "spy",
+    [Spy(stdout=token_status(), text=TOKEN_LINE, text_rc=1),
+     Spy(stdout=token_status(apiProvider="bedrock"), text=TOKEN_LINE)],
+    ids=["no-text-form", "other-provider"],
+)
+def test_claude_token_that_cannot_be_checked_is_metered(spy):
+    assert claude_auth({TOKEN_VAR: "x"}, runner=spy).state == METERED
+
+
+# Claude Code 2.1.354 shows neither variable in the text form, so llm-kit reads them.
+@pytest.mark.parametrize("name", ["ANTHROPIC_UNIX_SOCKET", "CLAUDE_CODE_USE_GATEWAY"])
+def test_claude_token_with_a_rerouting_variable_is_metered(name):
+    auth = claude_auth({TOKEN_VAR: "x", name: "1"}, runner=Spy(stdout=token_status(), text=TOKEN_LINE))
+    assert auth.state == METERED and name in auth.reason
 
 
 # ---------------------------------------------------------------------------

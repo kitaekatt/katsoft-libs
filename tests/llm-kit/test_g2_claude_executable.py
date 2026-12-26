@@ -209,7 +209,7 @@ class _Spy:
 def test_auth_unset_runs_the_bare_name():
     spy = _Spy()
     assert claude_auth({}, runner=spy).state == SUBSCRIPTION
-    assert spy.calls == [["claude", "auth", "status"]]
+    assert spy.calls == [["claude", "auth", "status"], ["claude", "auth", "status", "--text"]]
 
 
 @posix_only
@@ -217,7 +217,7 @@ def test_auth_runs_the_configured_binary(tmp_path):
     cli = _fake_cli(tmp_path)
     spy = _Spy()
     assert claude_auth({ENV: str(cli)}, runner=spy).state == SUBSCRIPTION
-    assert spy.calls == [[str(cli), "auth", "status"]]
+    assert spy.calls == [[str(cli), "auth", "status"], [str(cli), "auth", "status", "--text"]]
 
 
 def test_auth_bad_value_is_unknown_naming_the_variable_and_runs_nothing(tmp_path):

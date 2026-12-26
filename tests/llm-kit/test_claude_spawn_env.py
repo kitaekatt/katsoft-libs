@@ -180,16 +180,16 @@ def _harness_auth_env(tmp_path: Path, monkeypatch) -> dict:
     for name in BILLING_DIVERTING_VARS:  # with one set, the probe answers metered unspawned
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv(harness_auth.CLAUDE_EXECUTABLE_ENV, raising=False)
-    seen: dict = {}
+    calls: list = []
 
     def runner(argv, **kwargs):
-        seen["argv"] = list(argv)
-        seen.update(kwargs)
+        calls.append((list(argv), kwargs))
         return subprocess.CompletedProcess(argv, 0, '{"authMethod":"claude.ai","apiProvider":"firstParty"}', "")
 
     assert harness_auth.claude_auth(runner=runner).state == harness_auth.SUBSCRIPTION
-    assert seen["argv"] == ["claude", "auth", "status"]
-    return dict(seen["env"])
+    assert [argv for argv, _ in calls] == [["claude", "auth", "status"], ["claude", "auth", "status", "--text"]]
+    assert calls[0][1]["env"] == calls[1][1]["env"]
+    return dict(calls[0][1]["env"])
 
 
 def _reachability_env(tmp_path: Path, monkeypatch) -> dict:
