@@ -4,7 +4,8 @@ Shared by the pipeline execution deadline and failure-cache stores. A write goes
 file in the same directory, is fsynced, and replaces the target, so a reader
 sees the old file or the new one, never a torn one. Callers serialize their
 own read-modify-write cycles; two processes writing one file are
-last-writer-wins.
+last-writer-wins. Windows refuses the replace while a reader holds the target
+open, so there a write waits, for a bounded time, for the reader to let go.
 """
 
 from __future__ import annotations
@@ -12,9 +13,17 @@ from __future__ import annotations
 import copy
 import json
 import os
+import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Callable, Optional, Tuple
+
+
+#: How often, and how many times, a Windows replace is tried. A reader holds the
+#: target for milliseconds.
+_REPLACE_DELAY_S = 0.02
+_REPLACE_TRIES = 100
 
 
 def read(
@@ -47,10 +56,21 @@ def write(path: Path, payload: dict) -> None:
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        _replace(temporary, path)
     except BaseException:
         try:
             os.unlink(temporary)
         except OSError:
             pass
         raise
+
+
+def _replace(temporary: str, path: Path) -> None:
+    for attempt in range(1, _REPLACE_TRIES + 1):
+        try:
+            os.replace(temporary, path)
+            return
+        except PermissionError:
+            if sys.platform != "win32" or attempt == _REPLACE_TRIES:
+                raise
+            time.sleep(_REPLACE_DELAY_S)

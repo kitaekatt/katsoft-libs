@@ -82,6 +82,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Protocol, Sequence
 
+from llm_kit.completion import _process_exit
 from llm_kit.relay import protocol as P
 from llm_kit.relay import transcript as T
 
@@ -189,10 +190,11 @@ class PsutilProbe:
             proc = psutil.Process(pid)
             if proc.status() == psutil.STATUS_ZOMBIE:
                 return None
-            return float(proc.create_time())
+            created = float(proc.create_time())
+            return None if _process_exit.has_ended(pid) else created
         except psutil.NoSuchProcess:
             return None
-        except psutil.Error as exc:
+        except (psutil.Error, OSError) as exc:
             raise ProbeError(f"cannot examine pid {pid}: {exc}") from exc
 
 

@@ -12,6 +12,8 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from llm_kit.completion import _process_exit
+
 
 class ProcessError(RuntimeError):
     """The OS cannot establish or enforce owned-process state."""
@@ -58,6 +60,8 @@ def live(ident: ProcessIdentity) -> Any | None:
     try:
         proc = psutil.Process(ident.pid)
         if proc.create_time() != ident.create_time or proc.status() == psutil.STATUS_ZOMBIE:
+            return None
+        if _process_exit.has_ended(ident.pid):
             return None
         return proc
     except psutil.NoSuchProcess:
