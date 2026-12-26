@@ -176,7 +176,7 @@ in the Codex home) is not read, and the run makes no picture.
 - **Checked:** codex 0.174.0 with a stand-in for the model service (`test/real-codex.test.mjs` in this package's
   repository), in CI on Linux, in a container and on Windows, and by hand on macOS. On each, pictures and references were
   made, and no file outside the run was read.
-- **macOS, and Linux on Ubuntu 24.04:** Codex's sandbox starts. The run's own folder is read; other files are not.
+- **macOS, and Linux on Ubuntu 26.04:** Codex's sandbox starts. The run's own folder is read; other files are not.
 - **Linux in a container with Docker's default limits:** the sandbox cannot start, because it gets no user namespaces.
   Codex then reads no file by path, not even one of the run's own folder.
 - **Windows:** Codex's unelevated sandbox cannot limit reads, so Codex reads no file by path.
