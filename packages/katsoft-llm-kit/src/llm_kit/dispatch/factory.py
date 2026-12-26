@@ -90,11 +90,13 @@ def harness_selection(
     ``build(harness, resolved)`` constructs the backend (a codex backend is bound
     to ``resolved.snapshot``). Shared by :func:`create_backend` and
     :class:`~llm_kit.dispatch.endpoint_resolver.EndpointResolver`. Raises
-    ``EndpointResolveError`` for an unsupported harness and
+    ``EndpointResolveError`` for an unsupported harness or an image entry and
     ``ModelResolutionError`` when the model cannot be resolved here.
     """
     from llm_kit.dispatch.model_resolution import resolve_model as resolve_harness_model  # noqa: PLC0415
 
+    if entry.output == "image":
+        raise EndpointResolveError(f"endpoint '{name}' is configured for image output; use `llm-kit image generate`")
     harness = (entry.harness or "").lower()
     if harness not in ("claude", "codex", "opencode"):
         raise EndpointResolveError(

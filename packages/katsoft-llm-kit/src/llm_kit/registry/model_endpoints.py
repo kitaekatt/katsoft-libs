@@ -74,6 +74,9 @@ the schema can grow additively)::
         endpoint: <transport entry id>      # optional; the endpoint this harness runs on
         name: <human label>                 # optional
         conserve_usage: <bool | mapping>    # optional; see conserve.py
+        output: text | image                # optional; image = codex only, the model calls the
+                                            #   image tool of Codex (`llm-kit image generate`)
+
 Cost-class metadata. ``billing.mode: unmetered`` states marginal cost (USD 0),
 not who owns the hardware: a provider free tier is unmetered too. The cost class
 ``local`` therefore also needs ``billing.owner: self``, the user's own statement
@@ -833,6 +836,12 @@ def load_endpoint_registry(
                 harness_name = _require_str(
                     raw.get("harness"), source=entry_source, entry_id=key, key="harness"
                 )
+                output = raw.get("output", "text")
+                if output not in ("text", "image"):
+                    raise EndpointRegistryError(f"{entry_source} has invalid 'output' ({output!r}); expected text or image")
+                if output == "image" and harness_name.lower() != "codex":
+                    raise EndpointRegistryError(
+                        f"{entry_source} declares 'output: image' for harness {harness_name!r}; only codex makes pictures")
                 model, model_family = parse_harness_model(
                     raw, source=f"model-endpoints registry '{path}'", entry_id=key,
                     harness=harness_name,
@@ -863,6 +872,7 @@ def load_endpoint_registry(
                         harness=str(raw.get("harness")),
                         notes=notes,
                     ),
+                    output=output,
                 )
             except EndpointMetadataError:
                 raise

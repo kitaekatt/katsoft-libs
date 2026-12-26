@@ -6,6 +6,8 @@
 
 The object requires `model`, `prompt`, `size` (`WIDTHxHEIGHT`) and `n: 1`. A top-level seed style adds the optional integer `seed`. The `sd_cpp` seed style adds the seed to the prompt in the server's `<sd_cpp_extra_args>` extension instead. No other request properties are sent.
 
+A Codex entry sends no such object: the prompt goes to `codex exec` on stdin (package README, "Pictures").
+
 ## User usage overrides (`llm-kit.model-overrides/v1`)
 
 The user file is `model-overrides.yaml` under the neutral config directory.

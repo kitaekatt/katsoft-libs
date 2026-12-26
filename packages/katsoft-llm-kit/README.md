@@ -133,6 +133,38 @@ A value that is empty, is a relative path, or names nothing runnable raises an e
 variable; the library never falls back to PATH in that case. Unset, the tool is `claude` or
 `codex` on PATH.
 
+## Pictures
+
+`llm-kit image generate` makes one PNG with a model entry that has `output: image`. The entry is an
+OpenAI-compatible image server, or the Codex CLI:
+
+```yaml
+version: 1
+models:
+  codex-image:
+    harness: codex
+    model_family: sol
+    effort: low
+    output: image
+```
+
+```sh
+llm-kit image generate --model codex-image --prompt "A red paper kite" --width 1536 --height 1024 --output kite.png
+```
+
+A Codex entry uses the login of the Codex CLI. On a ChatGPT login the picture is on the subscription
+and has no API cost. With an API key, or when the login cannot be proven, the entry is `metered`, and
+the default cost consent refuses it before the run.
+
+`model` or `model_family` names the Codex model that calls the image tool. Codex chooses the image
+model. The image tool of Codex takes no size, so the command puts the shape in the prompt: `width`
+and `height` in the report are the size that was made, and `requested_width` and `requested_height`
+the size that was asked for. `--reference FILE` attaches a reference picture; repeat it for up to 5.
+`--seed` is only for an image server, and `--reference` only for Codex. From Python, call
+`llm_kit.adapters.image_generation.generate_image()`; it checks no cost.
+
+An image entry is never used for text: completions, review seats and pipelines refuse or skip it.
+
 ## Consent
 
 The library makes no model calls of its own: the code that uses it does, so the library gates

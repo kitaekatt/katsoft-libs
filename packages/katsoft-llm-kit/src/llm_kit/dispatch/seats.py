@@ -319,7 +319,8 @@ def discover_seats(
     discovery = discover_model_entries(
         config=config, project_root=root, registry=registry
     )
-    entries = dict(discovery.entries)
+    # An image entry answers no question: it is no seat, and no session runs as it.
+    entries = {name: entry for name, entry in discovery.entries.items() if entry.output != "image"}
     overrides = load_model_overrides()
     policies = {name: overrides.resolve(name, entry.harness) for name, entry in entries.items()}
     self_entry = _resolve_self(self_ref, entries)
