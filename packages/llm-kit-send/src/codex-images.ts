@@ -415,8 +415,8 @@ function orAbort<T>(work: Promise<T>, stop: AbortSignal): Promise<T> {
  * `sharp`.
  *
  * Codex runs under a permission profile: its tools read the run's own folder and the system files codex needs, write
- * nothing and use no network, so words of the prompt cannot make the image tool read another file (checked on macOS;
- * README, "What a run can read").
+ * nothing and use no network, so words of the prompt cannot make the image tool read another file (checked on Linux, Windows and
+ * macOS; README, "What a run can read").
  *
  * The login is the one `codex login` put into the home, or an imported credential (the `login` option or
  * `LLM_KIT_CODEX_LOGIN`), which goes into `<home>/login-<hash of the credential>` before the first login check. A folder

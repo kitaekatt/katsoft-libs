@@ -70,6 +70,43 @@ jobs:
       - run: npm run build
       - name: Pack, install the tarball in a new directory, run the examples, check the types
         run: npm run check-pack
+  llm-kit-send-real-codex:
+    # The real codex, with a stand-in model service and a made-up login, holds a run's read limit. In the container job,
+    # Docker's default limits apply, as on many servers.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: ubuntu
+            os: ubuntu-latest
+          - system: windows
+            os: windows-latest
+          - system: container
+            os: ubuntu-latest
+            image: node:24-slim
+    name: llm-kit-send-real-codex (${{ matrix.system }})
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.image }}
+    defaults:
+      run:
+        working-directory: packages/llm-kit-send
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        if: matrix.image == ''
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: packages/llm-kit-send/package-lock.json
+      - name: Show whether user namespaces are allowed
+        if: runner.os == 'Linux'
+        run: |
+          if unshare -Ur true; then echo "user namespaces: allowed"; else echo "user namespaces: refused"; fi
+      - run: npm install -g @openai/codex@0.174.0
+      - run: npm ci
+      - run: npm run test:real-codex
+        env:
+          LLM_KIT_REAL_CODEX: codex
   llm-kit-passes:
     # The npm package @katsoft/llm-kit-passes: locked install, tests, build, then
     # the tarball check (clean install, examples, .d.ts with TypeScript 5.8).
