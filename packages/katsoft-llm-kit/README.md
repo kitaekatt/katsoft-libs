@@ -163,7 +163,8 @@ the size that was asked for. `--reference FILE` attaches a reference picture; re
 `--seed` is only for an image server, and `--reference` only for Codex. From Python, call
 `llm_kit.adapters.image_generation.generate_image()`; it checks no cost.
 
-An image entry is never used for text: completions, review seats and pipelines refuse or skip it.
+An image entry is never used for text: completions and pipelines refuse it, `models describe` reports
+it as `unroutable`, and it is never a review seat.
 
 ## Consent
 

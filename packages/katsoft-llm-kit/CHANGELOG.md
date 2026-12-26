@@ -4,7 +4,7 @@ Each released version has one entry. The quality bar is in the repository's root
 
 ## 2.3.0
 
-`llm-kit image generate` and `generate_image()` can make a picture with the Codex CLI. A Codex entry in the model-endpoints registry declares `output: image`. On a ChatGPT login the picture is on the subscription, with no API cost; any other login is `metered`, and the default cost consent refuses it before the run. `--reference` (and the `references` parameter) attaches up to 5 reference pictures. A refusal for cost now ends with its reason.
+`llm-kit image generate` and `generate_image()` can make a picture with the Codex CLI. A Codex entry in the model-endpoints registry declares `output: image`. On a ChatGPT login the picture is on the subscription, with no API cost; any other login is `metered`, and the default cost consent refuses it before the run. `--reference` (and the `references` parameter) attaches up to 5 reference pictures. A refusal for cost now ends with its reason. An image entry, HTTP or Codex, is `unroutable` in a declaration of text models.
 
 - Line 1: pass; `generate_image` documents the new parameters, results and errors. No public name is added: `llm_kit.adapters.codex_image` is internal.
 - Line 2: pass; package version is `2.3.0` (a minor release: nothing is removed or changed for an HTTP entry) and this entry records the change.
@@ -13,7 +13,7 @@ Each released version has one entry. The quality bar is in the repository's root
 - Line 5: pass; no example changes.
 - Line 6: pass; no file format is added. The registry's `output` key now also applies to a Codex entry, and any other harness that declares it is skipped with a note.
 - Line 7: pass; no client uses the Codex route yet.
-- Line 8: pass; tests assert the read-only sandbox with approvals off, no user configuration, no shell tool, the prompt outside the argv, the refusal of every login but ChatGPT before the run, and that a thread id which is a path is never followed or removed.
+- Line 8: pass; tests assert the read-only sandbox with approvals off, no user configuration, no project document, no shell tool, the prompt outside the argv, the refusal of every login but ChatGPT before the run, and that a thread id which is a path is never followed or removed.
 - Live check with codex-cli 0.174.0: one picture from a prompt and one from a reference picture, both 1536x1024 as requested, on a ChatGPT login.
 
 ## 2.2.0

@@ -18,6 +18,8 @@ Package releases require the user's explicit publication approval.
 The extraction commit retains plugins-kit ancestry and original release commit IDs.
 Historical plugin files remain in that ancestry. The current tree contains library development files only.
 
+Each package's `README.md` describes its commands and their rules. Read the section of a command before you change it.
+
 ## Quality bar
 
 The libraries serve all of the owner's clients, not one client.

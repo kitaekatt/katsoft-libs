@@ -160,11 +160,12 @@ def test_a_picture_is_made_on_the_subscription_and_reported(codex, tmp_path, cap
     assert not any("a red kite" in part for part in run["argv"])
 
 
-def test_the_run_can_write_nothing_and_reads_no_user_config(codex, tmp_path):
+def test_the_run_can_write_nothing_and_reads_no_user_config_or_project_document(codex, tmp_path):
     assert generate(tmp_path / "kite.png") == 0
     argv = codex.runs()[0]["argv"]
     assert argv[argv.index("-s") + 1] == "read-only"
     assert "--ignore-user-config" in argv and "features.shell_tool=false" in argv
+    assert "project_doc_max_bytes=0" in argv  # no AGENTS.md of the directory steers the run
     assert not any("network_access=true" in part for part in argv)
     assert 'approval_policy="never"' in argv  # nobody, a reviewer model included, can approve a step out of the sandbox
     assert argv[argv.index("-m") + 1] == "gpt-6.2-sol" and "model_reasoning_effort=low" in argv
@@ -283,6 +284,16 @@ def test_generate_image_is_the_same_call_for_a_program(codex, tmp_path):
 def test_text_dispatch_refuses_an_image_entry(codex, select):
     with pytest.raises(EndpointResolveError, match="image output"):
         select("artist")
+
+
+@pytest.mark.parametrize("caller", ["session", "process"])
+@pytest.mark.parametrize("name", ["artist", "painter"])
+def test_a_text_ranking_never_offers_an_image_entry(codex, monkeypatch, caller, name):
+    from llm_kit.dispatch.declaration import NoUsableRoutingTarget, describe
+
+    monkeypatch.setenv("LLM_KIT_MODEL_OVERRIDES_FILE", str(codex.folder / "no-overrides.yaml"))
+    with pytest.raises(NoUsableRoutingTarget, match=f"{name}: unroutable .*llm-kit image generate"):
+        describe([name], caller=caller)
 
 
 def test_a_review_seat_never_takes_an_image_entry(codex, monkeypatch):

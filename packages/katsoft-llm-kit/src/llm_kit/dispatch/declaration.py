@@ -1026,6 +1026,9 @@ def describe(
         if shadow is not None:
             settle(DISPOSITION_SHADOWED_CORE, shadow)
             return
+        if getattr(merged, "output", "text") == "image":
+            settle(DISPOSITION_UNROUTABLE, "configured for image output; use `llm-kit image generate`")
+            return
         selection = None
         if backend_factory is not None:
             try:
