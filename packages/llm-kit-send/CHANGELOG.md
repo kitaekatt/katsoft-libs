@@ -2,6 +2,28 @@
 
 Each released version has one entry. The quality bar is in the repository's root `AGENTS.md`, "Quality bar", with the npm checks for lines 1 to 5. An entry records which bar lines pass.
 
+## 0.5.0
+
+Pictures on a Codex (ChatGPT subscription) login behind the images API. No 0.4.0 name, signature, behaviour or request byte changes.
+
+Added:
+
+- `withCodexImages(next, options)`: a fetch that answers a POST to `CODEX_IMAGES_URL` (`codex://images`) with one `codex exec` run of Codex's image tool and gives every other request to `next`. `postImages` needs no change. Options (`CodexImagesOptions`): `executable`, `home`, `login`, `model`, `effort`, `atOnce`, `timeoutMs`, `env`. The body is the images API's; the answer is `{created, data: [{b64_json}], usage: {cost: 0}, not_applied}` or an OpenRouter-shaped error (400 `invalid_request` or `moderation_blocked`, 401 `codex_login`, 429 `rate_limit_exceeded` or `codex_quota`, 502 `codex_failed`, 504 `codex_timeout`). Only a ChatGPT subscription login is used. README, "Pictures on a Codex subscription".
+- A login for a server where nobody can sign in: the `login` option or `LLM_KIT_CODEX_LOGIN`, a credential string `codex-login-1.<base64url of auth.json>`, placed in a folder of its own in a named home. README, "Codex on a server".
+- `sharp` (`>=0.33.0 <1`) is an optional peer dependency, loaded on first use, for the asked size and format, the overlay and the joined row. The package still has no runtime dependency.
+- A wrapper around a `withBackupKey` fetch is refused by the reply cache as that fetch is.
+
+Quality bar for the pieces above:
+
+1. Public API documented: pass. `withCodexImages`, `CODEX_IMAGES_URL` and `CodexImagesOptions` have JSDoc blocks; `public-surface.json` lists them and `test/surface.test.mjs` checks the list.
+2. Semver release with a changelog: pass. Version 0.5.0 (minor: additions) in `package.json` and `package-lock.json`; this entry.
+3. Tests for each public function: pass. `test/codex-images.test.mjs` (request, answer, what codex gets, refused bodies, login, failures), `test/codex-stop.test.mjs` (abort, time limit, process tree, queue, exit), `test/codex-fit.test.mjs` (size, format, joined row, overlay, no sharp), `test/codex-login.test.mjs` (the credential) and `test/codex-shared.test.mjs` (ledger, reply cache, finding the program), with a stand-in codex program and no network.
+4. No client names, prompts or data: pass.
+5. Examples run without a client app: pass for the package: `npm run check-pack` runs every example and compiles `scripts/consumer.ts`. The Codex route has no example file, because it needs a signed-in Codex; the README holds its example.
+6. JSON Schema for each file format: pass. The route adds no format of its own; its ledger records conform to `llm-kit.paid-call/v1`. `auth.json` is Codex's file.
+7. Gate before adoption: pass. Lines 1 to 6 and 8 pass.
+8. Security properties are tested: pass. The command line that turns tools, user files and saved sessions off, and no key, token or credential in the child (`test/codex-images.test.mjs`, `test/codex-login.test.mjs`); only a ChatGPT login is used (both); only this run's picture folder is read and removed, and a thread id that is a path names none (`test/codex-images.test.mjs`); the credential in no message or record, file and folder for the owner only, a home outside `~/.codex` (`test/codex-login.test.mjs`).
+
 ## 0.4.0
 
 The call ledger: every call that can be billed is told to one sink per process, before it is sent and when it ends (no 0.3.0 name, signature or request byte changes; results gain fields, below).

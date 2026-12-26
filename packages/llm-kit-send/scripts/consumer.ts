@@ -63,3 +63,11 @@ export async function ledger(): Promise<string | null> {
     setCallLedger(null);
   }
 }
+
+import { CODEX_IMAGES_URL, withCodexImages } from "@katsoft/llm-kit-send";
+import type { CodexImagesOptions } from "@katsoft/llm-kit-send";
+
+export async function codex(options: CodexImagesOptions): Promise<boolean> {
+  const answer = await postImages({ url: CODEX_IMAGES_URL, key: "", body: { prompt: "x" } }, { fetch: withCodexImages(fetch, options) });
+  return answer.ok;
+}

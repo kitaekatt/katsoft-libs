@@ -7,7 +7,8 @@
  * (`setCallLedger`, records `llm-kit.paid-call/v1`): `begin` before the first byte leaves, `end` when the call ends. Keeps a reply cache on the non-stream calls (the `cache`
  * option): a stored refusal, or a stored success of a temperature-0 chat call, is answered with no send, under keys of
  * the exact wire request (`llm-kit.reply-key/v1`, entries `llm-kit.reply-entry/v1`). The caller builds each request body (for example from
- * `@katsoft/llm-kit-config` `chatFields`); this package sends it as given.
+ * `@katsoft/llm-kit-config` `chatFields`); this package sends it as given. {@link withCodexImages} answers a picture
+ * request with the Codex CLI on its subscription login instead of a paid images host.
  *
  * @packageDocumentation
  */
@@ -35,6 +36,8 @@ export type {
   ElevenLabsCall, FalCall, FileOptions, FileResult, IdeogramAnswer, IdeogramCall, ImagesAnswer, ImagesCall, MediaOptions,
   VeniceCall,
 } from "./media.js";
+export { CODEX_IMAGES_URL, withCodexImages } from "./codex-images.js";
+export type { CodexImagesOptions } from "./codex-images.js";
 export { falQueue, sunraQueue } from "./queue.js";
 export type { FalQueueCall, FalQueueResult, QueueStage, SunraQueueCall, SunraQueueResult } from "./queue.js";
 export { REPLY_ENTRY_FORMAT, REPLY_KEY_FORMAT, ReplyCacheError, ReplyEntryError, readEntry, requestKey, stepKey } from "./reply-cache.js";

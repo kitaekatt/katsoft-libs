@@ -162,6 +162,21 @@
       "status": "public"
     },
     {
+      "name": "withCodexImages",
+      "kind": "function",
+      "status": "public"
+    },
+    {
+      "name": "CODEX_IMAGES_URL",
+      "kind": "constant",
+      "status": "public"
+    },
+    {
+      "name": "CodexImagesOptions",
+      "kind": "type",
+      "status": "public"
+    },
+    {
       "name": "postVenice",
       "kind": "function",
       "status": "public"

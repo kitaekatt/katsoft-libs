@@ -5,14 +5,15 @@ the same wire): plain or streamed, with stream limits, one fallback before the f
 retries while the host is busy, a backup key, call records with costs and a call ledger that records every paid call
 before it is sent. Sends picture, voice and video requests to
 media hosts (OpenAI-compatible images, Venice, Ideogram, fal, Sunra, ElevenLabs), downloads their result links, and
-runs a fallback chain of hosts read from a `llm-kit.fallback-chain/v1` file. Keeps an optional reply cache on the
+runs a fallback chain of hosts read from a `llm-kit.fallback-chain/v1` file. Makes pictures on a Codex (ChatGPT
+subscription) login behind the same images call. Keeps an optional reply cache on the
 non-stream calls: a stored refusal, or a stored success of a temperature-0 chat call, answers the same wire request
 again with no send.
 
 The package sends the body you give it, byte for byte (through your `encode`). It does not choose models or build
 prompts. To build a body from an llm-kit model file, use `@katsoft/llm-kit-config`.
 
-Node 24 or later. No runtime dependency.
+Node 24 or later. No runtime dependency. The Codex route fits pictures with `sharp`, an optional peer dependency.
 
 ```sh
 npm install @katsoft/llm-kit-send
@@ -101,6 +102,118 @@ import { fetchFile, postImages } from "@katsoft/llm-kit-send";
 const picture = await postImages({ url: "https://openrouter.ai/api/v1/images", key, body: { model, prompt } });
 const bytes = picture.ok && picture.link ? await fetchFile(picture.link, { maxBytes: 20_000_000 }) : null;
 ```
+
+## Pictures on a Codex subscription
+
+`withCodexImages(next)` is a fetch that answers a POST to `CODEX_IMAGES_URL` with one run of the Codex CLI's image
+tool, on the ChatGPT subscription the CLI is signed in to. It gives every other request to `next`. So `postImages` does
+not change: a paid images host and Codex differ only in the URL and the key, and both have the same ledger, reply cache,
+abort rules and `ImagesAnswer`. Which route a call takes is your configuration:
+
+```js
+import { CODEX_IMAGES_URL, postImages, withCodexImages } from "@katsoft/llm-kit-send";
+
+const routes = {
+  openrouter: { url: "https://openrouter.ai/api/v1/images", key: process.env.OPENROUTER_API_KEY },
+  codex: { url: CODEX_IMAGES_URL, key: "" },
+};
+const route = routes[process.env.IMAGE_ROUTE];          // set for each environment
+const imagesFetch = withCodexImages(fetch);             // once: it keeps one queue for each Codex home
+
+const body = { model: "openai/gpt-image-2", prompt: "A red kite.", size: "1024x1536", quality: "low" };
+const picture = await postImages({ ...route, body }, { fetch: imagesFetch });
+```
+
+Options: `executable` (else `LLM_KIT_CODEX_EXECUTABLE`, else `codex` on PATH, else the one of the Mac's ChatGPT app),
+`home` (else `CODEX_HOME`, else `~/.codex`), `login` (see the next section), `model` (else Codex's own default),
+`effort` (default `"low"`), `atOnce` (default 3 for each home in the process; the others wait), `timeoutMs` (default
+300000, the wait in line included) and `env`.
+
+- The body is the images API's. `prompt`, `size` (`"WIDTHxHEIGHT"`), `output_format` (`png`, `jpeg`, `webp`),
+  `input_references` and `markup` (pictures in data URLs) work. `n` may only be 1. Any other field is refused.
+- `model`, `quality` and `moderation` have no effect on Codex. The answer names the sent ones in
+  `payload.not_applied`. The cost is 0.
+- With `size`, the picture has exactly that size: scaled to cover it, the rest cut evenly. Without it the picture stays
+  as Codex made it.
+- Codex takes five pictures. With more (the overlay counts), the last references before the overlay are joined into one
+  row, and the prompt says which part is which. The first reference stays the edit target. The overlay goes last, scaled
+  to the first reference's size.
+- Fitting, converting, the overlay and the row need `sharp` (`npm install sharp`). Without it such a request is a 502
+  that names the package, and Codex does not run.
+- A failure has OpenRouter's shape, `{error: {code, message, metadata: {provider_name: "Codex"}}}`:
+
+| Status | Code | Meaning |
+|---|---|---|
+| 400 | `invalid_request` | The body cannot be answered. Nothing was started. |
+| 400 | `moderation_blocked` | The run said the request was refused for safety. The message starts as OpenAI's does. |
+| 401 | `codex_login` | No codex program, or no ChatGPT subscription login. Any other login is refused: it would be billed. |
+| 429 | `rate_limit_exceeded` | Too many requests at once. |
+| 429 | `codex_quota` | The subscription's limit is used up. |
+| 502 | `codex_failed` | Any other failure. |
+| 504 | `codex_timeout` | The time limit. |
+
+To keep refusals of this route in the reply cache, add `CODEX_IMAGES_URL` to the cache's `hosts`.
+
+Codex runs in an empty temporary folder, with a read-only sandbox, with its shell tool, web search, apps, plugins,
+sub-agents and skills turned off, with no user configuration or project document, and it saves no session. It gets no
+key or token of your process. Only this run's picture folder is read, and it is removed. The image tool itself can read
+picture files that the user of your process can read, when the model names one: a server that sends prompts of
+strangers to Codex should run as a user that can read nothing of value.
+
+An abort ends Codex and every process below it. So does the exit of your process. The package installs no signal
+handler, and a signal that only your process gets ends it with no exit: turn such a signal into an exit, or into an
+abort of your calls.
+
+```js
+import { constants } from "node:os";
+
+for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => process.exit(128 + constants.signals[signal]));
+```
+
+## Codex on a server
+
+The server needs the Codex CLI (`npm install -g @openai/codex`; the npm package has programs for Linux, macOS and
+Windows), `sharp` when pictures are fitted, and a Codex home on a disk that lasts and that Codex can write. A project may
+have `@openai/codex` as a dependency instead: its program is `node_modules/.bin/codex`, on PATH under `npm run`;
+otherwise name it with `executable` or `LLM_KIT_CODEX_EXECUTABLE`. Each server has its own login and its own home. There are two ways to give it a login.
+
+**Sign in on the server.** This is the normal way:
+
+```sh
+mkdir -p /data/codex
+CODEX_HOME=/data/codex codex login --device-auth
+```
+
+Then run your application with `CODEX_HOME=/data/codex` (or the `home` option).
+
+**Import a credential**, for a server where nobody can sign in. A credential is `codex-login-1.` and the unpadded
+base64url form of an `auth.json`. Make it from a login of its own, not from one that is in use: Codex renews the tokens
+of a login, and a renewal ends the old ones for every other copy.
+
+```sh
+mkdir -p "$HOME/codex-for-server"
+CODEX_HOME="$HOME/codex-for-server" codex login
+node -e 'process.stdout.write("codex-login-1." + require("fs").readFileSync(process.argv[1]).toString("base64url"))' \
+  "$HOME/codex-for-server/auth.json"
+```
+
+Keep the output as a secret, then delete that folder. Do not run `codex logout` in it: that ends the login. On the
+server set the secret as `LLM_KIT_CODEX_LOGIN` (or give the `login` option) and name a home (`CODEX_HOME` or `home`)
+that is not `~/.codex` or inside it.
+
+- `withCodexImages` reads the credential once. It goes into `<home>/login-<hash of the credential>/auth.json`, readable
+  by its owner only, before the first login check. A folder that is there is used as it is, because Codex may have
+  renewed the login in it. Nothing is replaced or removed, so a new credential gets a new folder.
+- The credential reaches no child process, message, log or ledger record. Take it out of your process's environment
+  after the call (`delete process.env.LLM_KIT_CODEX_LOGIN`), so that nothing else you start gets it.
+- The disk must last. On a disk that is emptied, the credential's first login comes back, which Codex has already
+  renewed, and it no longer works.
+- One process uses such a home at a time.
+- A login that no longer works is a 401. Sign in again on the server (the message names the folder), or import a new
+  credential.
+
+On a server too, `model`, `quality` and `moderation` have no effect, the cost is 0, and the limits are those of the one
+subscription: `atOnce` is for one process.
 
 ## Fallback chains as data
 
