@@ -1,0 +1,122 @@
+{
+ "format": "llm-kit.codex-login/v1",
+ "description": "Shared cases for the Codex login string (LLM_KIT_CODEX_LOGIN), for a reader in any language. Every value is made up. The string is `codex-login-1.` and the unpadded base64url form of the bytes of an auth.json. Accepted: with CODEX_HOME naming an empty folder, the reader makes `<CODEX_HOME>/<home>`, where home is `login-` and the first 16 hex digits of the sha256 of the exact string, and its auth.json holds exactly the UTF-8 bytes of `auth_json`. Refused: nothing is written. `rule` is the rule broken: string-form (not such a string), json-object (the bytes are no JSON object), api-key (a non-null OPENAI_API_KEY, also beside tokens), auth-mode (auth_mode is present, not null and not chatgpt), refresh-token (no non-empty string tokens.refresh_token). An empty variable counts as unset.",
+ "accepted": [
+  {
+   "name": "chatgpt-mode",
+   "credential": "codex-login-1.eyJhdXRoX21vZGUiOiJjaGF0Z3B0IiwiT1BFTkFJX0FQSV9LRVkiOm51bGwsInRva2VucyI6eyJpZF90b2tlbiI6Im1hZGUtdXAtaWQiLCJhY2Nlc3NfdG9rZW4iOiJtYWRlLXVwLWFjY2VzcyIsInJlZnJlc2hfdG9rZW4iOiJtYWRlLXVwLXJlZnJlc2gifX0",
+   "home": "login-1c482929e9ce36c0",
+   "auth_json": "{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":{\"id_token\":\"made-up-id\",\"access_token\":\"made-up-access\",\"refresh_token\":\"made-up-refresh\"}}"
+  },
+  {
+   "name": "no-mode",
+   "credential": "codex-login-1.eyJPUEVOQUlfQVBJX0tFWSI6bnVsbCwidG9rZW5zIjp7ImlkX3Rva2VuIjoibWFkZS11cC1pZCIsImFjY2Vzc190b2tlbiI6Im1hZGUtdXAtYWNjZXNzIiwicmVmcmVzaF90b2tlbiI6Im1hZGUtdXAtcmVmcmVzaCJ9fQ",
+   "home": "login-ee1badc5cdc8df54",
+   "auth_json": "{\"OPENAI_API_KEY\":null,\"tokens\":{\"id_token\":\"made-up-id\",\"access_token\":\"made-up-access\",\"refresh_token\":\"made-up-refresh\"}}"
+  },
+  {
+   "name": "no-api-key-field",
+   "credential": "codex-login-1.eyJhdXRoX21vZGUiOiJjaGF0Z3B0IiwidG9rZW5zIjp7ImlkX3Rva2VuIjoibWFkZS11cC1pZCIsImFjY2Vzc190b2tlbiI6Im1hZGUtdXAtYWNjZXNzIiwicmVmcmVzaF90b2tlbiI6Im1hZGUtdXAtcmVmcmVzaCJ9fQ",
+   "home": "login-8914433091bd934b",
+   "auth_json": "{\"auth_mode\":\"chatgpt\",\"tokens\":{\"id_token\":\"made-up-id\",\"access_token\":\"made-up-access\",\"refresh_token\":\"made-up-refresh\"}}"
+  },
+  {
+   "name": "null-mode",
+   "credential": "codex-login-1.eyJhdXRoX21vZGUiOm51bGwsIk9QRU5BSV9BUElfS0VZIjpudWxsLCJ0b2tlbnMiOnsiaWRfdG9rZW4iOiJtYWRlLXVwLWlkIiwiYWNjZXNzX3Rva2VuIjoibWFkZS11cC1hY2Nlc3MiLCJyZWZyZXNoX3Rva2VuIjoibWFkZS11cC1yZWZyZXNoIn19",
+   "home": "login-a671d56d2699521e",
+   "auth_json": "{\"auth_mode\":null,\"OPENAI_API_KEY\":null,\"tokens\":{\"id_token\":\"made-up-id\",\"access_token\":\"made-up-access\",\"refresh_token\":\"made-up-refresh\"}}"
+  }
+ ],
+ "refused": [
+  {
+   "name": "no-prefix",
+   "rule": "string-form",
+   "credential": "eyJhdXRoX21vZGUiOiJjaGF0Z3B0IiwiT1BFTkFJX0FQSV9LRVkiOm51bGwsInRva2VucyI6eyJpZF90b2tlbiI6Im1hZGUtdXAtaWQiLCJhY2Nlc3NfdG9rZW4iOiJtYWRlLXVwLWFjY2VzcyIsInJlZnJlc2hfdG9rZW4iOiJtYWRlLXVwLXJlZnJlc2gifX0"
+  },
+  {
+   "name": "other-version",
+   "rule": "string-form",
+   "credential": "codex-login-2.eyJhdXRoX21vZGUiOiJjaGF0Z3B0IiwiT1BFTkFJX0FQSV9LRVkiOm51bGwsInRva2VucyI6eyJpZF90b2tlbiI6Im1hZGUtdXAtaWQiLCJhY2Nlc3NfdG9rZW4iOiJtYWRlLXVwLWFjY2VzcyIsInJlZnJlc2hfdG9rZW4iOiJtYWRlLXVwLXJlZnJlc2gifX0"
+  },
+  {
+   "name": "empty-body",
+   "rule": "string-form",
+   "credential": "codex-login-1."
+  },
+  {
+   "name": "padded",
+   "rule": "string-form",
+   "credential": "codex-login-1.eyJhdXRoX21vZGUiOiJjaGF0Z3B0IiwiT1BFTkFJX0FQSV9LRVkiOm51bGwsInRva2VucyI6eyJpZF90b2tlbiI6Im1hZGUtdXAtaWQiLCJhY2Nlc3NfdG9rZW4iOiJtYWRlLXVwLWFjY2VzcyIsInJlZnJlc2hfdG9rZW4iOiJtYWRlLXVwLXJlZnJlc2gifX0="
+  },
+  {
+   "name": "trailing-newline",
+   "rule": "string-form",
+   "credential": "codex-login-1.eyJhdXRoX21vZGUiOiJjaGF0Z3B0IiwiT1BFTkFJX0FQSV9LRVkiOm51bGwsInRva2VucyI6eyJpZF90b2tlbiI6Im1hZGUtdXAtaWQiLCJhY2Nlc3NfdG9rZW4iOiJtYWRlLXVwLWFjY2VzcyIsInJlZnJlc2hfdG9rZW4iOiJtYWRlLXVwLXJlZnJlc2gifX0\n"
+  },
+  {
+   "name": "leading-space",
+   "rule": "string-form",
+   "credential": " codex-login-1.eyJhdXRoX21vZGUiOiJjaGF0Z3B0IiwiT1BFTkFJX0FQSV9LRVkiOm51bGwsInRva2VucyI6eyJpZF90b2tlbiI6Im1hZGUtdXAtaWQiLCJhY2Nlc3NfdG9rZW4iOiJtYWRlLXVwLWFjY2VzcyIsInJlZnJlc2hfdG9rZW4iOiJtYWRlLXVwLXJlZnJlc2gifX0"
+  },
+  {
+   "name": "impossible-length",
+   "rule": "string-form",
+   "credential": "codex-login-1.abcde"
+  },
+  {
+   "name": "not-json",
+   "rule": "json-object",
+   "credential": "codex-login-1.bWFkZSB1cA"
+  },
+  {
+   "name": "not-utf-8",
+   "rule": "json-object",
+   "credential": "codex-login-1.__4A"
+  },
+  {
+   "name": "array",
+   "rule": "json-object",
+   "credential": "codex-login-1.WzFd"
+  },
+  {
+   "name": "api-key",
+   "rule": "api-key",
+   "credential": "codex-login-1.eyJhdXRoX21vZGUiOiJjaGF0Z3B0IiwiT1BFTkFJX0FQSV9LRVkiOiJtYWRlLXVwLWtleSIsInRva2VucyI6eyJpZF90b2tlbiI6Im1hZGUtdXAtaWQiLCJhY2Nlc3NfdG9rZW4iOiJtYWRlLXVwLWFjY2VzcyIsInJlZnJlc2hfdG9rZW4iOiJtYWRlLXVwLXJlZnJlc2gifX0"
+  },
+  {
+   "name": "empty-api-key",
+   "rule": "api-key",
+   "credential": "codex-login-1.eyJhdXRoX21vZGUiOiJjaGF0Z3B0IiwiT1BFTkFJX0FQSV9LRVkiOiIiLCJ0b2tlbnMiOnsiaWRfdG9rZW4iOiJtYWRlLXVwLWlkIiwiYWNjZXNzX3Rva2VuIjoibWFkZS11cC1hY2Nlc3MiLCJyZWZyZXNoX3Rva2VuIjoibWFkZS11cC1yZWZyZXNoIn19"
+  },
+  {
+   "name": "api-key-mode",
+   "rule": "auth-mode",
+   "credential": "codex-login-1.eyJhdXRoX21vZGUiOiJhcGlrZXkiLCJPUEVOQUlfQVBJX0tFWSI6bnVsbCwidG9rZW5zIjp7ImlkX3Rva2VuIjoibWFkZS11cC1pZCIsImFjY2Vzc190b2tlbiI6Im1hZGUtdXAtYWNjZXNzIiwicmVmcmVzaF90b2tlbiI6Im1hZGUtdXAtcmVmcmVzaCJ9fQ"
+  },
+  {
+   "name": "other-mode",
+   "rule": "auth-mode",
+   "credential": "codex-login-1.eyJhdXRoX21vZGUiOiJjaGF0Z3B0QXV0aFRva2VucyIsIk9QRU5BSV9BUElfS0VZIjpudWxsLCJ0b2tlbnMiOnsiaWRfdG9rZW4iOiJtYWRlLXVwLWlkIiwiYWNjZXNzX3Rva2VuIjoibWFkZS11cC1hY2Nlc3MiLCJyZWZyZXNoX3Rva2VuIjoibWFkZS11cC1yZWZyZXNoIn19"
+  },
+  {
+   "name": "no-tokens",
+   "rule": "refresh-token",
+   "credential": "codex-login-1.eyJhdXRoX21vZGUiOiJjaGF0Z3B0IiwiT1BFTkFJX0FQSV9LRVkiOm51bGwsInRva2VucyI6bnVsbH0"
+  },
+  {
+   "name": "no-refresh-token",
+   "rule": "refresh-token",
+   "credential": "codex-login-1.eyJhdXRoX21vZGUiOiJjaGF0Z3B0IiwiT1BFTkFJX0FQSV9LRVkiOm51bGwsInRva2VucyI6eyJhY2Nlc3NfdG9rZW4iOiJtYWRlLXVwIn19"
+  },
+  {
+   "name": "empty-refresh-token",
+   "rule": "refresh-token",
+   "credential": "codex-login-1.eyJhdXRoX21vZGUiOiJjaGF0Z3B0IiwiT1BFTkFJX0FQSV9LRVkiOm51bGwsInRva2VucyI6eyJyZWZyZXNoX3Rva2VuIjoiIn19"
+  },
+  {
+   "name": "refresh-token-not-text",
+   "rule": "refresh-token",
+   "credential": "codex-login-1.eyJhdXRoX21vZGUiOiJjaGF0Z3B0IiwiT1BFTkFJX0FQSV9LRVkiOm51bGwsInRva2VucyI6eyJyZWZyZXNoX3Rva2VuIjo3fX0"
+  }
+ ]
+}
