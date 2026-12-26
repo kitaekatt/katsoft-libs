@@ -173,11 +173,15 @@ profile: its tools read the run's own temporary folder and the system files that
 network. A file that the prompt makes the model name (your users' pictures, another run's folder, another run's picture
 in the Codex home) is not read, and the run makes no picture.
 
-- **Checked:** codex 0.174.0 on macOS, with a stand-in for the model service.
-- **Linux and Windows:** not run. In Codex's source, it reads a limited profile's files only through its sandbox, and
-  refuses the read where it cannot start one (Linux needs user namespaces, which many containers do not give; Windows
-  needs its sandbox turned on). The attached pictures need no read: the model is told to hand them to the tool from the
-  conversation.
+- **Checked:** codex 0.174.0 with a stand-in for the model service (`test/real-codex.test.mjs` in this package's
+  repository), in CI on Linux, in a container and on Windows, and by hand on macOS. On each, pictures and references were
+  made, and no file outside the run was read.
+- **macOS, and Linux on Ubuntu 24.04:** Codex's sandbox starts. The run's own folder is read; other files are not.
+- **Linux in a container with Docker's default limits:** the sandbox cannot start, because it gets no user namespaces.
+  Codex then reads no file by path, not even one of the run's own folder.
+- **Windows:** Codex's unelevated sandbox cannot limit reads, so Codex reads no file by path.
+- The attached pictures need no read: the model is told to hand them to the tool from the conversation. Where Codex reads
+  no file by path, a model that names a reference by its path all the same makes no picture (502).
 - **Still readable:** system folders. On macOS `/System/Library` frameworks, `/usr/lib`, `/usr/share`, `/bin`, `/sbin`,
   `/etc`, `/var/db` and `/Library/Preferences`; on Linux `/bin`, `/sbin`, `/usr`, `/etc`, `/lib`, `/lib64` and
   `/nix/store`. Keep no private picture there (`/usr/src/app`, the folder of some container images, is in `/usr`).

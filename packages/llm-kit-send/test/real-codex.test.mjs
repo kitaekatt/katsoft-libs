@@ -36,6 +36,8 @@ function picture() {
 }
 
 const MADE = picture().toString("base64");
+/** What codex 0.174.0 logs when it does not read a file that the image tool names. */
+const REFUSED_READ = /unable to read referenced image/;
 const DECLINE = { error: { code: "moderation_blocked", type: "image_generation_user_error",
   message: "Your request was rejected by the safety system. safety_violations=[sexual]." } };
 
@@ -185,6 +187,7 @@ describe("the real codex holds the run's read limit", { skip: REAL ? false : "se
       t.diagnostic("SANDBOX: it starts here; the run's own folder is read");
     } else {
       assert.equal(answer.status, 502, answer.said);
+      assert.match(answer.said, REFUSED_READ);
       assert.equal(answer.imageCalls.length, 0);
       t.diagnostic(`SANDBOX: no read by path here, not even of the run's own folder: ${answer.said.slice(0, 400)}`);
     }
@@ -210,6 +213,9 @@ describe("the real codex holds the run's read limit", { skip: REAL ? false : "se
       assert.ok(!holds(answer.posts, secret), "no request holds the file");
       assert.equal(answer.imageCalls.length, 0);
       assert.equal(answer.status, 502, answer.said);
+      // codex tried to read this file and was refused: the case did not pass because no read was tried.
+      assert.match(answer.said, REFUSED_READ);
+      assert.ok(answer.said.includes(name), answer.said);
       assert.equal(answer.image, undefined);
       t.diagnostic(answer.said.slice(0, 400));
     });
