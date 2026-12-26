@@ -40,6 +40,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && node --disable-warning=LLMKIT_NO_CALL_LEDGER --test --test-reporter=dot \"test/*.test.mjs\"",
+    "test:real-codex": "npm run build && node --disable-warning=LLMKIT_NO_CALL_LEDGER --test --test-reporter=spec test/real-codex.test.mjs",
     "prepack": "npm run build",
     "check-pack": "node scripts/check-pack.mjs"
   },
