@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import errno
 import json
 import os
 from pathlib import Path
@@ -158,7 +159,47 @@ def test_normal_parent_exit_does_not_leave_orphan(tmp_path: Path, handles: list[
     status = eventually(lambda: finished(handle))
     pid = int(marker.read_text())
     assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
-    assert status.state == "finished"
+    assert status.state == "finished", status.to_dict()
+
+
+@pytest.mark.parametrize("held", ["briefly", "for good"])
+def test_state_write_waits_for_a_reader_to_let_go(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                  held: str) -> None:
+    # Windows refuses to replace a file that a status read holds open. A
+    # supervisor that fails there settles a good job as indeterminate. There
+    # the refusal below is the real one; elsewhere it is said as Windows would.
+    target = tmp_path / "tree.json"
+    supervisor._write(target, {"members": []})
+    reader = target.open("rb")
+    refused: list[PermissionError] = []
+    real_replace = os.replace
+
+    def replace_file(source: Any, destination: Any) -> None:
+        try:
+            if os.name != "nt" and not reader.closed:
+                raise PermissionError(errno.EACCES, "Access is denied")
+            real_replace(source, destination)
+        except PermissionError as exc:
+            refused.append(exc)
+            if held == "briefly":
+                reader.close()
+            raise
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(os, "replace", replace_file)
+    try:
+        if held == "briefly":
+            supervisor._write(target, {"members": [1]})
+            assert json.loads(target.read_text())["members"] == [1]
+            assert len(refused) == 1
+        else:
+            # A file that stays held is still an error, not a wait without end.
+            with pytest.raises(PermissionError):
+                supervisor._write(target, {"members": [1]})
+            assert len(refused) > 1
+    finally:
+        reader.close()
+    assert [path.name for path in tmp_path.iterdir()] == ["tree.json"]
 
 
 def test_adopt_killed_owner_closes_writer_then_ledger(tmp_path: Path, handles: list[ProcessHandle]) -> None:

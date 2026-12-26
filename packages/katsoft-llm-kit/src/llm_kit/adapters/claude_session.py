@@ -104,6 +104,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, ClassVar, Mapping, Optional
 
+from llm_kit.completion import _process_exit
 from llm_kit.completion import halt
 from llm_kit.completion.capabilities import Capabilities
 from llm_kit.completion.contract import OutputContractViolation, finalize_contract
@@ -663,7 +664,7 @@ class _SessionRun:
                 return None
             if proc.status() == psutil.STATUS_ZOMBIE:
                 return None
-            return proc
+            return None if _process_exit.has_ended(identity.pid) else proc
         except psutil.Error:
             return None
 
