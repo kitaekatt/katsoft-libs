@@ -252,6 +252,7 @@ the default cost consent refuses it before the run.
 model. The image tool of Codex takes no size, so the command puts the shape in the prompt: `width`
 and `height` in the report are the size that was made, and `requested_width` and `requested_height`
 the size that was asked for. `--reference FILE` attaches a reference picture; repeat it for up to 5.
+The pictures go to the image tool from the run's conversation, so it needs no file path.
 `--seed` is only for an image server, and `--reference` only for Codex. From Python, call
 `llm_kit.adapters.image_generation.generate_image()`; it checks no cost.
 A picture run is ephemeral: Codex saves no session of it.
@@ -259,20 +260,56 @@ A picture run is ephemeral: Codex saves no session of it.
 An image entry is never used for text: completions and pipelines refuse it, `models describe` reports
 it as `unroutable`, and it is never a review seat.
 
-### A request that Codex declines
+### What a run can read
 
-A failed run exits 1 and gives its reason on stderr. When Codex made no picture because it refused
-the request for safety, stdout also holds one line:
+The image tool takes file paths, and a prompt can hold the words of your users. So each picture run works
+in a temporary folder of its own under a Codex permission profile: codex's tools read that folder and the
+system files that Codex needs, write nothing and use no network. A file that the prompt makes the model
+name (your users' pictures, another run's folder, a picture in the Codex home) is not read, and the run
+makes no picture. Text runs of the Codex backend are not changed.
+
+A picture run also has no tool but the image tool: no shell, web search, connected apps, plugins,
+sub-agents, hooks, browser, computer use, goals or skills. It reads no user configuration, rules or
+project document, so neither your connected apps nor a web search is in reach of a prompt.
+
+- **Version:** a codex older than 0.174.0 is not run for pictures.
+- **Checked:** codex 0.174.0 on macOS. Linux and Windows were not run.
+- **Still readable:** system folders. On macOS `/System/Library` frameworks, `/usr/lib`, `/usr/share`,
+  `/bin`, `/sbin`, `/etc`, `/var/db` and `/Library/Preferences`; on Linux `/bin`, `/sbin`, `/usr`,
+  `/etc`, `/lib`, `/lib64` and `/nix/store`. Keep no private picture there.
+- A machine whose managed Codex requirements allow only some permission profiles puts its own in place
+  of this one. Do not send it prompts of strangers.
+
+### Why a run made no picture
+
+A failed run exits 1 and gives its reason on stderr:
+
+| The message starts with | When |
+|---|---|
+| `Your request was rejected by the safety system.` | Codex refused the request for safety |
+| `the Codex subscription limit is used up:` | `usage limit`, `quota exceeded`, `insufficient_quota` |
+| `too many requests on the Codex subscription:` | `429`, `too many requests`, `rate limit` |
+| `codex is not signed in with a ChatGPT subscription.` | `401`, `unauthorized`, `sign in again` |
+| `codex made no picture (exit N):` | every other failure; it ends `codex gave no reason` when there is none |
+
+The words of the third column come from codex's log of the failed tool call, which has the image
+service's status and body (the run sets `RUST_LOG=off,codex_core::tools::router=error`). When no tool
+call failed, they come from the errors and answers of Codex. A file path that the model names is printed
+in that log as it is, so a prompt can make it look like more of the log. So when any failed call is not
+the image service's (a file the run may not read, for example), the answer is a refusal or
+`codex made no picture` with the tool's words: never a spent limit, too many requests or a lost login.
+The words of the prompt never decide. A run that made a picture is completed, whatever Codex said.
+
+For a refusal, stdout also holds one line:
 
 ```json
-{"protocol":1,"kind":"image","status":"declined","endpoint":"codex-image","reason":"I can't help with that."}
+{"protocol":1,"kind":"image","status":"declined","endpoint":"codex-image","reason":"Your request was rejected by the safety system. I can't help with that."}
 ```
 
-Every other failure prints nothing on stdout. The command takes a run for declined when an error or
-an answer of Codex holds `safety system`, `safety_violations`, `moderation_blocked`, `content policy`,
-or `can't`, `cannot` or `unable to` followed by `help with` or `assist with`. It never searches the
-prompt. A run that made a picture is completed, whatever Codex said. An image server has no
-`declined` line. From Python, `ImageGenerationError.declined` holds the words, else `None`.
+Every other failure prints nothing on stdout. A refusal is an error or an answer that holds
+`safety system`, `safety_violations`, `moderation_blocked`, `content policy`, or `can't`, `cannot` or
+`unable to` followed by `help with` or `assist with`. An image server has no `declined` line. From
+Python, `ImageGenerationError.declined` holds the message, else `None`.
 
 ### Stopping a run
 

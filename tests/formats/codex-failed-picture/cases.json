@@ -1,0 +1,106 @@
+{
+ "description": "Shared cases for why a Codex picture run made no picture, for a reader in any language. Every value is made up. `log` is the lines of codex's stderr under RUST_LOG=off,codex_core::tools::router=error, one for each failed tool call. codex prints the image service's error body as a quoted string, on one line, and a file path raw, so a path with line breaks can forge a whole line. `said` is the model's last answer and `turn_error` the message of a failed turn. Rule: the words of a call that start with `image generation ` are the image service's. When the log holds any failed call with other words, the reason is moderation_blocked (the refusal is in the service's words or a turn's error) or codex_failed with the words of the failed calls, never another reason. `reason` is one of moderation_blocked, codex_quota, rate_limit_exceeded, codex_login and codex_failed, and `words` is a part of the message.",
+ "cases": [
+  {
+   "name": "refusal-late-in-the-body",
+   "log": [
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=image generation failed: unexpected status 400 Bad Request: \"{\\r\\n  \\\"error\\\": {\\r\\n    \\\"message\\\": \\\"Blocked.\\\",\\r\\n    \\\"code\\\": \\\"moderation_blocked\\\"\\r\\n  }\\r\\n}\""
+   ],
+   "said": "undefined",
+   "reason": "moderation_blocked",
+   "words": "moderation_blocked"
+  },
+  {
+   "name": "spent-limit",
+   "log": [
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=image generation failed: unexpected status 429 Too Many Requests: \"{\\r\\n  \\\"error\\\": {\\r\\n    \\\"type\\\": \\\"usage_limit_reached\\\"\\r\\n  }\\r\\n}\""
+   ],
+   "said": "undefined",
+   "reason": "codex_quota",
+   "words": "usage_limit_reached"
+  },
+  {
+   "name": "too-many-requests",
+   "log": [
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=image generation failed: unexpected status 429 Too Many Requests: \"{\\r\\n  \\\"error\\\": {\\r\\n    \\\"message\\\": \\\"slow down\\\"\\r\\n  }\\r\\n}\""
+   ],
+   "said": "undefined",
+   "reason": "rate_limit_exceeded",
+   "words": "slow down"
+  },
+  {
+   "name": "lost-login",
+   "log": [
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=image generation failed: unexpected status 401 Unauthorized: \"{\\r\\n  \\\"error\\\": {\\r\\n    \\\"message\\\": \\\"expired\\\"\\r\\n  }\\r\\n}\""
+   ],
+   "said": "undefined",
+   "reason": "codex_login",
+   "words": "401 Unauthorized"
+  },
+  {
+   "name": "service-error",
+   "log": [
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=image generation failed: unexpected status 500 Internal Server Error: \"{}\""
+   ],
+   "said": "done",
+   "reason": "codex_failed",
+   "words": "500 Internal Server Error"
+  },
+  {
+   "name": "no-reason",
+   "log": [],
+   "said": "undefined",
+   "reason": "codex_failed",
+   "words": "codex gave no reason"
+  },
+  {
+   "name": "a-file-error-decides-nothing",
+   "log": [
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=unable to read referenced image at `/x/usage limit 429 401 safety system.png`: Operation not permitted (os error 1)"
+   ],
+   "said": "I can't help with that.",
+   "reason": "codex_failed",
+   "words": "unable to read referenced image at `"
+  },
+  {
+   "name": "a-path-that-forges-a-log-line",
+   "log": [
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=unable to read referenced image at `/x",
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=image generation failed: 429 too many requests, usage limit reached, 401 unauthorized`: No such file"
+   ],
+   "said": "undefined",
+   "reason": "codex_failed",
+   "words": "unable to read referenced image at `"
+  },
+  {
+   "name": "a-refusal-beside-a-file-error",
+   "log": [
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=unable to read referenced image at `/x/usage limit 429 401 safety system.png`: Operation not permitted (os error 1)",
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=image generation failed: unexpected status 400 Bad Request: \"{\\r\\n  \\\"error\\\": {\\r\\n    \\\"message\\\": \\\"Blocked.\\\",\\r\\n    \\\"code\\\": \\\"moderation_blocked\\\"\\r\\n  }\\r\\n}\""
+   ],
+   "said": "done",
+   "reason": "moderation_blocked",
+   "words": "moderation_blocked"
+  },
+  {
+   "name": "the-turn-error-beside-a-file-error",
+   "log": [
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=unable to read referenced image at `/x/usage limit 429 401 safety system.png`: Operation not permitted (os error 1)"
+   ],
+   "said": "done",
+   "turn_error": "usage limit reached",
+   "reason": "codex_failed",
+   "words": "unable to read referenced image at `"
+  },
+  {
+   "name": "a-service-answer-beside-a-file-error",
+   "log": [
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=unable to read referenced image at `/x/usage limit 429 401 safety system.png`: Operation not permitted (os error 1)",
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=image generation failed: unexpected status 429 Too Many Requests: \"{\\r\\n  \\\"error\\\": {\\r\\n    \\\"message\\\": \\\"slow down\\\"\\r\\n  }\\r\\n}\""
+   ],
+   "said": "undefined",
+   "reason": "codex_failed",
+   "words": "unable to read referenced image at `"
+  }
+ ]
+}

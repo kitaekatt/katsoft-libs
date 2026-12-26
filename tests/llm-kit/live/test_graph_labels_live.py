@@ -101,11 +101,14 @@ def _story_evidence():
 
 
 def _call(story, nodes, edges, *, expected_nodes, expected_edges, followup=False, entry=None) -> LabelCall:
+    # The labeller sends the prompt and checks the schema; the model sees no schema. So the prompt states the shape of
+    # every value, as the shipped label_prompt.md does: told only the words, haiku can give each edge an object.
     prompt = (
         "Label the nodes and edges of one graph file for a reader who has not seen it. For every key in EXPECTED_NODES give "
-        '{"title": at most 6 words, "description": one sentence}. For every key in EXPECTED_EDGES give at most 8 words '
-        "that say what the second node reads from the first. Answer with one JSON object "
-        '{"nodes": {...}, "edges": {...}} and no other text.\n'
+        '{"title": at most 6 words, "description": one sentence}. For every key in EXPECTED_EDGES give a string of at '
+        "most 8 words that says what the second node reads from the first. Answer with one JSON object in exactly this "
+        'shape and no other text: {"nodes": {"<node key>": {"title": "...", "description": "..."}}, '
+        '"edges": {"<edge key>": "..."}}\n'
         f"EXPECTED_NODES: {json.dumps(expected_nodes)}\nEXPECTED_EDGES: {json.dumps(expected_edges)}\n"
         f"<graph_evidence>\n{json.dumps(story, sort_keys=True).replace('<', chr(92) + 'u003c').replace('>', chr(92) + 'u003e')}\n</graph_evidence>"
     )
