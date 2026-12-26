@@ -42,21 +42,24 @@ function inside(file: string, folder: string): boolean {
   return !path.isAbsolute(way) && way.split(path.sep)[0] !== "..";
 }
 
-/** The `auth.json` of a credential string, or why it is not a ChatGPT subscription login. No words come from the value. */
+/**
+ * The `auth.json` of a credential string, or why it is refused (the shared format llm-kit.codex-login/v1). No words
+ * come from the value. `llm-kit login codex` makes a login of its own with no API key, so a string that holds one was
+ * made by hand from someone's everyday login: a server must not get it. A home's own login is not read here.
+ */
 function readCredential(credential: string): Buffer | string {
   const encoded = credential.startsWith(PREFIX) ? credential.slice(PREFIX.length) : "";
   if (!/^[A-Za-z0-9_-]+$/.test(encoded) || encoded.length % 4 === 1) return `it is not "${PREFIX}" and unpadded base64url`;
   const bytes = Buffer.from(encoded, "base64url");
   let auth: any;
   try {
-    auth = JSON.parse(bytes.toString("utf8"));
+    auth = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
   } catch {
     auth = null;
   }
   if (!auth || typeof auth !== "object" || Array.isArray(auth)) return "it does not hold a JSON object";
-  // The mode as Codex reads it. A browser sign-in stores an API key beside its tokens, under the mode "chatgpt".
-  const mode = auth.auth_mode ?? (auth.OPENAI_API_KEY == null ? "chatgpt" : "apikey");
-  if (mode !== "chatgpt") return "it is not a ChatGPT login (an API key login is billed)";
+  if (auth.OPENAI_API_KEY != null) return "it holds an API key (an API key is billed; llm-kit login codex makes a login without one)";
+  if ((auth.auth_mode ?? "chatgpt") !== "chatgpt") return "it is not a ChatGPT login";
   const token = auth.tokens?.refresh_token;
   return typeof token === "string" && token ? bytes : "it holds no ChatGPT tokens";
 }
@@ -103,7 +106,7 @@ export async function prepareHome({ home, imported }: Login): Promise<void> {
 
 /** The words of a 401: both ways to have a login again. */
 export const signInWords = (home: string): string => `Sign in on this machine (CODEX_HOME=${home} codex login --device-auth), `
-  + `or import a new credential (the login option or ${LOGIN_VARIABLE}).`;
+  + `or import a new credential (run llm-kit login codex, then give its string as the login option or ${LOGIN_VARIABLE}).`;
 
 /**
  * Why the home's login is not a ChatGPT subscription (any other login would be billed), or null when it is one. For an

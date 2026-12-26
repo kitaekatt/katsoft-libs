@@ -49,7 +49,6 @@ test("codex runs in an empty folder of its own, with no tools, user files or sav
   const settings = values(call.args, "-c");
   assert.equal(call.args[0], "exec");
   for (const flag of ["--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check"]) assert.ok(call.args.includes(flag), flag);
-  assert.deepEqual(values(call.args, "-s"), ["read-only"]);
   for (const setting of ['approval_policy="never"', 'model_provider="openai"', 'model_reasoning_effort="low"', 'web_search="disabled"',
     "features.shell_tool=false", "features.apps=false", "features.plugins=false", "features.remote_plugin=false", "features.multi_agent=false",
     "features.hooks=false", "features.browser_use=false", "features.computer_use=false", "features.view_image=false", "features.shell_snapshot=false", "agents.enabled=false",

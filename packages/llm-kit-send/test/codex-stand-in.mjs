@@ -1,6 +1,6 @@
 // A stand-in codex program for the tests: no network, no login, no real picture. It is installed into a temporary
-// folder the way this system installs codex, and it speaks the parts of `codex` the package uses (`login status` and
-// `exec --json`). What it does is in its CODEX_HOME: login.txt and mode.txt. It writes what it was given to
+// folder the way this system installs codex, and it speaks the parts of `codex` the package uses (`--version`, `login
+// status` and `exec --json`). What it does is in its CODEX_HOME: version.txt, login.txt and mode.txt. It writes what it was given to
 // calls/<thread id>.json, and calls/<thread id>.end when it ends by itself.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,6 +19,10 @@ import { join } from "node:path";
 const args = process.argv.slice(2), home = process.env.CODEX_HOME;
 mkdirSync(join(home, "calls"), { recursive: true });
 const read = (name, fallback) => existsSync(join(home, name)) ? readFileSync(join(home, name), "utf8") : fallback;
+if (args[0] === "--version") {
+  process.stdout.write(read("version.txt", "codex-cli 0.174.0") + "\\n");
+  process.exit(0);
+}
 if (args[0] === "login") {
   appendFileSync(join(home, "logins.txt"), args.join(" ") + "\\n");
   const login = read("login.txt", "Logged in using ChatGPT");
@@ -105,6 +109,7 @@ function codexHome(path) {
     logins: () => existsSync(join(path, "logins.txt")) ? readFileSync(join(path, "logins.txt"), "utf8").trim().split("\n") : [],
     mode: (mode) => writeFileSync(join(path, "mode.txt"), mode),
     login: (words) => writeFileSync(join(path, "login.txt"), words),
+    version: (words) => writeFileSync(join(path, "version.txt"), words),
     picture: (bytes) => writeFileSync(join(path, "picture.png"), bytes),
   };
 }

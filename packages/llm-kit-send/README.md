@@ -146,7 +146,7 @@ Options: `executable` (else `LLM_KIT_CODEX_EXECUTABLE`, else `codex` on PATH, el
 |---|---|---|
 | 400 | `invalid_request` | The body cannot be answered. Nothing was started. |
 | 400 | `moderation_blocked` | The run said the request was refused for safety. The message starts as OpenAI's does. |
-| 401 | `codex_login` | No codex program, or no ChatGPT subscription login. Any other login is refused: it would be billed. |
+| 401 | `codex_login` | No codex program, one older than 0.174.0, or no ChatGPT subscription login. Any other login is refused: it would be billed. |
 | 429 | `rate_limit_exceeded` | Too many requests at once. |
 | 429 | `codex_quota` | The subscription's limit is used up. |
 | 502 | `codex_failed` | Any other failure. |
@@ -154,11 +154,28 @@ Options: `executable` (else `LLM_KIT_CODEX_EXECUTABLE`, else `codex` on PATH, el
 
 To keep refusals of this route in the reply cache, add `CODEX_IMAGES_URL` to the cache's `hosts`.
 
-Codex runs in an empty temporary folder, with a read-only sandbox, with its shell tool, web search, apps, plugins,
-sub-agents and skills turned off, with no user configuration or project document, and it saves no session. It gets no
-key or token of your process. Only this run's picture folder is read, and it is removed. The image tool itself can read
-picture files that the user of your process can read, when the model names one: a server that sends prompts of
-strangers to Codex should run as a user that can read nothing of value.
+Codex runs in an empty temporary folder, with its shell tool, web search, apps, plugins, sub-agents and skills turned
+off, with no user configuration or project document, and it saves no session. It gets no key or token of your process.
+Only this run's picture folder is read, and it is removed.
+
+### What a run can read
+
+The image tool takes file paths, and a prompt can hold the words of your users. So each run has a Codex permission
+profile: its tools read the run's own temporary folder and the system files that Codex needs, write nothing and use no
+network. A file that the prompt makes the model name (your users' pictures, another run's folder, another run's picture
+in the Codex home) is not read, and the run makes no picture.
+
+- **Checked:** codex 0.174.0 on macOS, with a stand-in for the model service.
+- **Linux and Windows:** not run. In Codex's source, it reads a limited profile's files only through its sandbox, and
+  refuses the read where it cannot start one (Linux needs user namespaces, which many containers do not give; Windows
+  needs its sandbox turned on). The attached pictures need no read: the model is told to hand them to the tool from the
+  conversation.
+- **Still readable:** system folders. On macOS `/System/Library` frameworks, `/usr/lib`, `/usr/share`, `/bin`, `/sbin`,
+  `/etc`, `/var/db` and `/Library/Preferences`; on Linux `/bin`, `/sbin`, `/usr`, `/etc`, `/lib`, `/lib64` and
+  `/nix/store`. Keep no private picture there (`/usr/src/app`, the folder of some container images, is in `/usr`).
+- **Version:** an older codex than 0.174.0 is not run.
+- A machine whose managed Codex requirements allow only some permission profiles puts its own in place of this one. Do
+  not send it prompts of strangers.
 
 An abort ends Codex and every process below it. So does the exit of your process. The package installs no signal
 handler, and a signal that only your process gets ends it with no exit: turn such a signal into an exit, or into an
@@ -186,20 +203,20 @@ CODEX_HOME=/data/codex codex login --device-auth
 
 Then run your application with `CODEX_HOME=/data/codex` (or the `home` option).
 
-**Import a credential**, for a server where nobody can sign in. A credential is `codex-login-1.` and the unpadded
-base64url form of an `auth.json`. Make it from a login of its own, not from one that is in use: Codex renews the tokens
-of a login, and a renewal ends the old ones for every other copy.
+**Import a credential**, for a server where nobody can sign in. Make it on your machine with `llm-kit login codex`,
+from the Python package katsoft-llm-kit (2.4.0 or newer):
 
 ```sh
-mkdir -p "$HOME/codex-for-server"
-CODEX_HOME="$HOME/codex-for-server" codex login
-node -e 'process.stdout.write("codex-login-1." + require("fs").readFileSync(process.argv[1]).toString("base64url"))' \
-  "$HOME/codex-for-server/auth.json"
+(umask 077; llm-kit login codex > codex-login.txt)
 ```
 
-Keep the output as a secret, then delete that folder. Do not run `codex logout` in it: that ends the login. On the
-server set the secret as `LLM_KIT_CODEX_LOGIN` (or give the `login` option) and name a home (`CODEX_HOME` or `home`)
-that is not `~/.codex` or inside it.
+It signs in to a new login of its own (`--device-auth` for a browser on another device) and writes one string,
+`codex-login-1.` and the unpadded base64url form of that login's `auth.json`, the format `llm-kit.codex-login/v1`. A
+string made from a login that is in use does not work for long: Codex renews the tokens of a login, and a renewal ends
+the old ones for every other copy. A string that holds an API key is refused: that key would be billed, and it is how a
+copy of someone's everyday `auth.json` looks. (A home where a person signed in, key beside the tokens, stays a good
+login.) Keep the string as a secret. On the server set it as `LLM_KIT_CODEX_LOGIN` (or give the `login` option) and
+name a home (`CODEX_HOME` or `home`) that is not `~/.codex` or inside it.
 
 - `withCodexImages` reads the credential once. It goes into `<home>/login-<hash of the credential>/auth.json`, readable
   by its owner only, before the first login check. A folder that is there is used as it is, because Codex may have

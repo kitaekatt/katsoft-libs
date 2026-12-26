@@ -1,5 +1,7 @@
 // A login given to a server as a credential string (the `login` option or LLM_KIT_CODEX_LOGIN): where it is placed,
-// what is refused, and that it reaches nothing else. Made-up values only; a stand-in codex program; no network.
+// what is refused, and that it reaches nothing else. Which strings are accepted is the shared format
+// llm-kit.codex-login/v1 (tests/formats/codex-login/cases.json, the file the Python tests run too).
+// Made-up values only; a stand-in codex program; no network.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -8,8 +10,9 @@ import { test } from "node:test";
 
 import { CODEX_IMAGES_URL, postImages, setCallLedger, withCodexImages } from "../dist/index.js";
 import { machine } from "./codex-stand-in.mjs";
-import { ledgerSink } from "./support.mjs";
+import { ledgerSink, PACKAGE, readJson } from "./support.mjs";
 
+const CASES = readJson(join(PACKAGE, "..", "..", "tests", "formats", "codex-login", "cases.json"));
 const SECRET = "made-up-refresh-0001";
 const auth = (fields = {}) => JSON.stringify({
   auth_mode: "chatgpt", OPENAI_API_KEY: null, last_refresh: "2026-01-01T00:00:00Z",
@@ -107,38 +110,43 @@ test("a credential needs a named home that is not the developer's ~/.codex", (t)
   }
   assert.doesNotThrow(() => wrap(m, { login, home: join(m.root, ".codex-server") }));
   assert.doesNotThrow(() => wrap(m, { home: join(m.root, ".codex") }), "without a credential ~/.codex is an ordinary home");
+  assert.doesNotThrow(() => wrap(m, { env: { ...m.env, CODEX_HOME: undefined, LLM_KIT_CODEX_LOGIN: "" } }), "an empty variable is unset");
 });
 
-test("a string that is not a ChatGPT subscription login is a 401, and nothing is written", async (t) => {
+test("each accepted string of the shared cases is placed as written, in the folder it names", async (t) => {
+  assert.equal(CASES.format, "llm-kit.codex-login/v1");
+  assert.ok(CASES.accepted.length >= 4);
+  for (const item of CASES.accepted) {
+    const m = server(t);
+    assert.equal((await ask(wrap(m, { login: item.credential }))).status, 200, item.name);
+    assert.deepEqual(readdirSync(m.base), [item.home], item.name);
+    assert.equal(readFileSync(join(m.base, item.home, "auth.json"), "utf8"), item.auth_json, item.name);
+  }
+});
+
+test("each refused string is a 401 that says how to have a login, quotes nothing and writes nothing", async (t) => {
   const m = server(t);
-  const bad = [
-    "made-up", "codex-login-2.e30", "codex-login-1.", `${credentialOf(auth())}=`, `${credentialOf(auth())}\n`, "codex-login-1.e3+/",
-    credentialOf("not json"), credentialOf("[1]"), credentialOf("null"),
-    credentialOf(auth({ auth_mode: "apikey", OPENAI_API_KEY: "made-up-key" })),
-    credentialOf(auth({ auth_mode: undefined, OPENAI_API_KEY: "made-up-key" })),
-    credentialOf(auth({ auth_mode: "chatgptAuthTokens" })),
-    credentialOf(auth({ tokens: undefined })),
-    credentialOf(auth({ tokens: { access_token: "made-up-access" } })),
-    credentialOf(JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: "made-up-key" })),
-  ];
-  for (const login of bad) {
-    const answer = await ask(wrap(m, { login }));
-    assert.deepEqual([answer.status, answer.error.code], [401, "codex_login"], login);
-    assert.match(answer.error.message, /codex login --device-auth.*import a new credential/s);
+  assert.ok(CASES.refused.length >= 18);
+  // Bytes that are not UTF-8 inside a JSON object: the Python reader decodes strictly, so this one does too.
+  const notText = Buffer.from(auth());
+  notText[notText.indexOf(SECRET)] = 0xff;
+  for (const item of [...CASES.refused, { name: "bad byte in a text", credential: credentialOf(notText) }]) {
+    const answer = await ask(wrap(m, { login: item.credential }));
+    assert.deepEqual([answer.status, answer.error.code], [401, "codex_login"], item.name);
+    assert.match(answer.error.message, /codex login --device-auth.*import a new credential.*llm-kit login codex/s, item.name);
     assert.ok(answer.error.message.includes(`CODEX_HOME=${m.base} `), "sign in without the credential, in the named home");
     // Nothing of the value is quoted; the words themselves name the form.
-    for (const secret of [SECRET, "made-up-key", "made-up-access", login.slice("codex-login-1.".length)]) {
-      if (secret.length > 3) assert.ok(!answer.error.message.includes(secret), answer.error.message);
+    for (const secret of ["made-up-", item.credential.slice("codex-login-1.".length)]) {
+      if (secret.length > 3) assert.ok(!answer.error.message.includes(secret), `${item.name}: ${answer.error.message}`);
     }
   }
   assert.equal(existsSync(m.base), false);
 });
 
-test("a browser sign-in, which also stores a key, is a subscription login, as codex reads it", async (t) => {
-  const m = server(t);
-  for (const fields of [{ OPENAI_API_KEY: "made-up-key" }, { auth_mode: undefined }]) {
-    assert.equal((await ask(wrap(m, { login: credentialOf(auth(fields)) }))).status, 200);
-  }
+test("the rule on a stored key is for credentials: a home where a person signed in with one beside the tokens is good", async (t) => {
+  const m = machine(t);
+  writeFileSync(join(m.home.path, "auth.json"), auth({ OPENAI_API_KEY: "made-up-key" }));
+  assert.equal((await ask(wrap(m, { home: m.home.path }))).status, 200);
 });
 
 test("a login that no longer works is a 401 with both ways to repair it, and none of its words", async (t) => {

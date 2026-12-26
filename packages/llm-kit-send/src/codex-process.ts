@@ -224,3 +224,21 @@ export function run(program: Program, args: readonly string[], options: {
     child.stdin.end(input);
   });
 }
+
+/** The first codex this package was checked with to hold its image tool's file reads to the run's permission profile. */
+const OLDEST = "0.174.0";
+
+/**
+ * Why this codex cannot be used, or null. An older one may ignore the profile of a run and read any file a prompt names,
+ * so it is not run.
+ */
+export async function checkVersion(program: Program, cwd: string, env: NodeJS.ProcessEnv, stop: AbortSignal): Promise<string | null> {
+  const stdout: string[] = [];
+  const asked = await run(program, ["--version"], { cwd, env, signal: stop, stdout });
+  stop.throwIfAborted();
+  const words = stdout.join("").trim().slice(-100);
+  const version = /\d+\.\d+\.\d+/.exec(words)?.[0];
+  if (asked.code === 0 && version && version.localeCompare(OLDEST, "en", { numeric: true }) >= 0) return null;
+  return `codex --version said "${words}". This package needs codex ${OLDEST} or newer, because an older one may read any `
+    + "file of this user when a prompt names it: update codex (npm install -g @openai/codex@latest).";
+}

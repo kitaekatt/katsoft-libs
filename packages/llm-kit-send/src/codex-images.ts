@@ -1,7 +1,7 @@
 // Pictures on a Codex (ChatGPT subscription) login, behind the images API: a fetch that answers a POST to
 // CODEX_IMAGES_URL with one `codex exec` run of Codex's image tool, in OpenRouter's answer shapes and at cost 0.
 import { existsSync, rmSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -9,7 +9,7 @@ import { arrange, fit, loadSharp, MOST_PICTURES } from "./codex-fit.js";
 import type { Picture } from "./codex-fit.js";
 import { checkLogin, prepareHome, readLogin, signInWords } from "./codex-login.js";
 import type { Login } from "./codex-login.js";
-import { atExit, childEnv, findCodex, run } from "./codex-process.js";
+import { atExit, checkVersion, childEnv, findCodex, run } from "./codex-process.js";
 import type { Program } from "./codex-process.js";
 import { BACKUP_KEY_FETCH } from "./reply-cache.js";
 
@@ -29,8 +29,9 @@ export interface CodexImagesOptions {
    * It must be writable, and without a credential it must exist. */
   readonly home?: string;
   /** A login as a credential string, for a server where nobody can sign in: `codex-login-1.` and the unpadded base64url
-   * form of the bytes of an `auth.json` of a ChatGPT login. Else `LLM_KIT_CODEX_LOGIN`; read once, by
-   * {@link withCodexImages}. It is written into a folder of its own in the home, which must be named. */
+   * form of the bytes of an `auth.json` of a ChatGPT login without an API key, as `llm-kit login codex` writes it. Else
+   * `LLM_KIT_CODEX_LOGIN`; read once, by {@link withCodexImages}. It is written into a folder of its own in the home,
+   * which must be named. */
   readonly login?: string;
   /** The Codex model that calls the image tool; Codex's own default when not given. */
   readonly model?: string;
@@ -170,7 +171,11 @@ async function queued<T>(home: string, atOnce: number, stop: AbortSignal, work: 
 
 /** The words for the Codex model. The image model sees only what is in `<prompt>` and the pictures. */
 function request(job: Job, pictures: number, joined: readonly number[]): string {
-  const attached = pictures ? ", with the attached pictures as its reference pictures, all of them and in their order," : "";
+  // The attached pictures are in the conversation, so the tool needs no file: its reads are limited, and in a container
+  // where codex's sandbox cannot start it can read none.
+  const attached = pictures
+    ? `, with the attached pictures as its reference pictures, all of them and in their order (num_last_images_to_include ${pictures}, no file paths),`
+    : "";
   let shape = "";
   if (job.size) {
     const { width, height, text } = job.size;
@@ -187,8 +192,13 @@ function request(job: Job, pictures: number, joined: readonly number[]): string 
     + `If the tool gives an error, answer with the exact words of the error.\n<prompt>${shape}${row}${overlay}${job.prompt}</prompt>`;
 }
 
-/** The arguments of one `codex exec`: no tool but the image tool that can be turned off, nothing of the user's, no saved session. */
-function execArgs(work: Work, files: readonly string[]): string[] {
+/**
+ * The arguments of one `codex exec`: no tool but the image tool that can be turned off, nothing of the user's, no saved
+ * session. The image tool takes file paths and a prompt holds the words of an application's users, so a permission
+ * profile (and no `-s` sandbox mode, which reads the whole disk) lets the run read `folder` and what codex itself needs,
+ * write nothing and use no network.
+ */
+function execArgs(work: Work, folder: string, files: readonly string[]): string[] {
   const settings = [
     'approval_policy="never"', 'model_provider="openai"', `model_reasoning_effort=${JSON.stringify(work.effort)}`,
     'web_search="disabled"', "features.shell_tool=false", "features.apps=false", "features.plugins=false",
@@ -197,10 +207,11 @@ function execArgs(work: Work, files: readonly string[]): string[] {
     "agents.enabled=false",
     "skills.include_instructions=false", "skills.bundled.enabled=false", "project_doc_max_bytes=0",
     'instructions="You only relay one request to the image tool."',
+    'default_permissions="llm_kit"', `permissions.llm_kit.filesystem={":minimal"="read", ${JSON.stringify(folder)}="read"}`,
   ];
   // `-i` takes every word up to the next option as a picture, so the pictures come first and an option follows them.
   return ["exec", ...files.flatMap((file) => ["-i", file]), "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules",
-    "--skip-git-repo-check", "-s", "read-only", ...(work.model ? ["-m", work.model] : []),
+    "--skip-git-repo-check", ...(work.model ? ["-m", work.model] : []),
     ...settings.flatMap((setting) => ["-c", setting]), "-"];
 }
 
@@ -275,7 +286,8 @@ async function makePicture(work: Work): Promise<Response> {
   const { job, program, login, stop } = work;
   const { home } = login;
   const env = childEnv(work.env, home);
-  const root = await mkdtemp(path.join(tmpdir(), "llm-kit-codex-"));
+  // The real path, which is what the system's sandbox compares.
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "llm-kit-codex-")));
   const stdout: string[] = [];
   const forget = atExit(() => {
     for (const folder of [root, threadFolder(home, eventsOf(stdout))]) if (folder) rmSync(folder, { recursive: true, force: true });
@@ -283,7 +295,10 @@ async function makePicture(work: Work): Promise<Response> {
   try {
     const cwd = path.join(root, "cwd");
     await mkdir(cwd);
+    // First the home: any run of codex may make its folder, and an imported login is placed only where none is.
     await prepareHome(login);
+    const unusable = await checkVersion(program, cwd, env, stop);
+    if (unusable !== null) return failure(401, "codex_login", unusable);
     const refused = await checkLogin(program, login, cwd, env, stop);
     if (refused !== null) return signedOut(home, refused);
     const { pictures, joined } = await arrange(job.references, job.overlay);
@@ -292,7 +307,7 @@ async function makePicture(work: Work): Promise<Response> {
       files.push(path.join(root, `picture-${i + 1}.${type === "jpeg" ? "jpg" : type}`));
       await writeFile(files[i]!, data);
     }
-    const ended = await run(program, execArgs(work, files), { cwd, env, signal: stop, stdout, input: request(job, files.length, joined) });
+    const ended = await run(program, execArgs(work, root, files), { cwd, env, signal: stop, stdout, input: request(job, files.length, joined) });
     stop.throwIfAborted();
     const events = eventsOf(stdout);
     const made = await firstPicture(threadFolder(home, events));
@@ -365,11 +380,15 @@ function orAbort<T>(work: Promise<T>, stop: AbortSignal): Promise<T> {
  * had no effect. The picture has the asked size (scaled to cover it, the rest cut evenly) and format.
  *
  * A failure is `{error: {code, message, metadata: {provider_name: "Codex"}}}`: 400 `invalid_request` (nothing starts),
- * 400 `moderation_blocked`, 401 `codex_login` (no codex, or no ChatGPT login), 429 `rate_limit_exceeded`, 429
+ * 400 `moderation_blocked`, 401 `codex_login` (no codex, one older than 0.174.0, or no ChatGPT login), 429 `rate_limit_exceeded`, 429
  * `codex_quota`, 502 `codex_failed` and 504 `codex_timeout`.
  *
  * Fitting a size or format, scaling an overlay and joining more than five pictures need the optional peer dependency
  * `sharp`.
+ *
+ * Codex runs under a permission profile: its tools read the run's own folder and the system files codex needs, write
+ * nothing and use no network, so words of the prompt cannot make the image tool read another file (checked on macOS;
+ * README, "What a run can read").
  *
  * The login is the one `codex login` put into the home, or an imported credential (the `login` option or
  * `LLM_KIT_CODEX_LOGIN`), which goes into `<home>/login-<hash of the credential>` before the first login check. A folder
