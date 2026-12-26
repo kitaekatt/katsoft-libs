@@ -204,6 +204,10 @@ test("the code of a failed tool call comes from the tool's words, whatever the m
     ["retold-wrongly", 429, "rate_limit_exceeded", /rate_limit_exceeded/],
     ["unreadable", 502, "codex_failed", /unable to read referenced image at .*Operation not permitted/],
     ["undefined", 502, "codex_failed", /no picture \(exit 0\): codex gave no reason$/],
+    ["indented-swallowed-declined", 400, "moderation_blocked", /^Your request was rejected by the safety system/],
+    ["indented-swallowed-rate", 429, "rate_limit_exceeded", /429 Too Many Requests/],
+    ["indented-swallowed-quota", 429, "codex_quota", /subscription limit is used up/],
+    ["indented-swallowed-expired", 401, "codex_login", /codex login.*401 Unauthorized/s],
   ]) {
     m.home.mode(mode);
     const answer = await post(fetchImpl, { prompt: "p" });

@@ -29,7 +29,9 @@ if (args[0] === "login") {
   process.stderr.write(login + "\\n");
   process.exit(login === "Not logged in" ? 1 : 0);
 }
-const mode = read("mode.txt", "picture"), thread = mode === "bad-thread" ? "../../escape" : randomUUID(), prompt = readFileSync(0, "utf8");
+// "indented-<mode>": the service's error body is indented JSON over several CRLF lines, and long.
+const asked = read("mode.txt", "picture"), indented = asked.startsWith("indented-");
+const mode = asked.replace(/^indented-/, ""), thread = mode === "bad-thread" ? "../../escape" : randomUUID(), prompt = readFileSync(0, "utf8");
 const name = mode === "bad-thread" ? "bad-thread" : thread;
 const images = args.flatMap((arg, i) => arg === "-i" ? [args[i + 1]] : []);
 const call = { args, prompt, pid: process.pid, cwd: process.cwd(), listing: readdirSync(process.cwd()), env: Object.keys(process.env), home,
@@ -46,7 +48,11 @@ const logged = (error) => {
 };
 // A failed image call. The model retells the error, or says \`said\`: the real one has answered "undefined".
 const toolError = (status, body, said) => {
-  const error = "image generation failed: http " + status + ": Some(" + JSON.stringify(JSON.stringify({ error: body })) + ")";
+  const text = indented
+    ? JSON.stringify({ error: { detail: "x".repeat(20000), ...body } }, null, 2).replace(/\\n/g, "\\r\\n")
+    : JSON.stringify({ error: body });
+  // codex prints the body as a quoted Rust string, so its line breaks are escaped: codex 0.174.0 logs one line.
+  const error = "image generation failed: http " + status + ": Some(" + JSON.stringify(text) + ")";
   logged(error);
   answer(said ?? "Script error:\\n" + error);
 };
