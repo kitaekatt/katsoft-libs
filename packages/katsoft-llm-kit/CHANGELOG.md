@@ -15,6 +15,7 @@ Each released version has one entry. The quality bar is in the repository's root
 - Line 7: pass; no client uses the Codex route yet.
 - Line 8: pass; tests assert the read-only sandbox with approvals off, no user configuration, no project document, no shell tool, the prompt outside the argv, the refusal of every login but ChatGPT before the run, and that a thread id which is a path is never followed or removed.
 - Live check with codex-cli 0.174.0: one picture from a prompt and one from a reference picture, both 1536x1024 as requested, on a ChatGPT login.
+- The live Claude suite (`docs/reference/package-release.md` step 4) passed: 10 passed with Claude Code 2.1.354.
 
 ## 2.2.0
 
