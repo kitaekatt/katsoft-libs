@@ -132,6 +132,26 @@ def test_cli_version_skew_is_stale():
     assert caught.value.reason == "catalog-stale"
 
 
+@pytest.mark.parametrize("cached, running, accepted", [
+    ("0.180.0", "0.180.0-alpha.5.1", True),  # a pre-release build writes its release version
+    ("0.180.0-alpha.5.1", "0.180.0-alpha.5.1", True),
+    ("0.180.0", "0.180.0", True),
+    ("0.179.0", "0.180.0-alpha.5.1", False),
+    ("0.180.0-alpha.5.1", "0.180.0", False),
+])
+def test_a_pre_release_build_accepts_the_cache_of_its_release(cached, running, accepted):
+    def accept():
+        return mf.accept_snapshot(fx.printed(), fx.cache(client_version=cached), cli_version=running,
+                                  now=fx.NOW, codex_home=HOME)
+
+    if accepted:
+        assert accept().client_version == running
+    else:
+        with pytest.raises(mf.ModelResolutionError) as caught:
+            accept()
+        assert caught.value.reason == "catalog-stale"
+
+
 def test_freshness_limit_and_its_boundary():
     limit = mf.DEFAULT_MAX_AGE
     assert limit == timedelta(minutes=15)

@@ -10,6 +10,7 @@ An application can now stop `llm-kit image generate` with a Codex entry, and can
 - A run with no picture because Codex refused the request for safety prints `{"protocol":1,"kind":"image","status":"declined","endpoint":...,"reason":...}` on stdout and exits 1. The stderr message does not change. `ImageGenerationError.declined` holds the words.
 - `run_cli_streaming`, which the Claude, Codex and OpenCode backends and the Codex catalogue reader also use, now ends the child and every process below it on a timeout, on a hard-stop marker and on any exception that leaves it. Before, a timeout or marker killed only the direct child, and an exception left it running. It takes a new optional `stdout_lines` list.
 - `generate_image()` takes a new optional `before_write` callable.
+- A pre-release Codex such as `0.180.0-alpha.5.1` now accepts the catalogue cache that says `0.180.0`; before, every read was refused as `catalog-stale`. A cache of any other version is still stale.
 - A picture run passes `--ephemeral`, so it no longer leaves a saved Codex session. Other Codex runs do not pass it. `build_codex_exec_argv` takes a new optional `ephemeral` flag.
 - Line 1: pass; `run_cli_streaming`, `generate_image`, `ImageGenerationError` and the `image` command document the new behaviour. No public name is added.
 - Line 2: pass; package version is `2.4.0` (a minor release: the new parameters are optional) and this entry records the change.

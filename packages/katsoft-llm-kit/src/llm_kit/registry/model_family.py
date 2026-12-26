@@ -320,7 +320,9 @@ def accept_snapshot(
     accepted only when all of these hold:
 
     * the cache exists (else ``catalog-unverified``: the CLI could not fetch);
-    * the cache was written by the running CLI version (else ``catalog-stale``);
+    * the cache was written by the running CLI version, or by that version without
+      its pre-release suffix, which is what a pre-release build writes (else
+      ``catalog-stale``);
     * its ``fetched_at`` is not in the future (else ``catalog-unverified``) and is
       no older than ``max_age`` (else ``catalog-stale``);
     * the cache identity did not change during the read (else
@@ -343,7 +345,7 @@ def accept_snapshot(
         raise _unreadable("models_cache.json", "the cache is not a JSON object")
     cached_models = parse_catalog(cache, where="models_cache.json")
     cached_version = cache.get("client_version")
-    if cached_version != cli_version:
+    if cached_version not in (cli_version, cli_version.partition("-")[0]):
         raise ModelResolutionError(
             REASON_CATALOG_STALE,
             f"the Codex model catalogue cache was written by codex-cli {cached_version!r}, "
