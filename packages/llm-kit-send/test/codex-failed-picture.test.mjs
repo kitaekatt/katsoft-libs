@@ -40,7 +40,7 @@ for (const run of cases) {
     const m = machine(t);
     const script = process.platform === "win32" ? join(m.bin, "node_modules", "@openai", "codex", "bin", "codex.js") : m.executable;
     writeFileSync(script, program(run));
-    const response = await withCodexImages(fetch, { env: m.env })(CODEX_IMAGES_URL, { method: "POST", body: JSON.stringify({ prompt: "p" }) });
+    const response = await withCodexImages(fetch, { env: m.env })(CODEX_IMAGES_URL, { method: "POST", body: JSON.stringify({ prompt: run.prompt ?? "p" }) });
     const { error } = await response.json();
     assert.equal(error.code, run.reason, error.message);
     assert.ok(error.message.includes(run.words), error.message);

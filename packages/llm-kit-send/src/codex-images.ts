@@ -258,6 +258,47 @@ const toolErrors = (log: string): string[] =>
 /** An answer of the model that gives no reason: the word it was asked for, or what it prints for a lost error. */
 const NO_REASON = /^\W*(?:done|undefined)\W*$/i;
 
+/** A failed image call: the HTTP status, then the service's error body, if any, as Rust quotes a string. */
+const SERVICE_ANSWER = /^image generation failed: (?:http|unexpected status) (\d{3})\b[^:]*(?::\s*(?:Some\()?"([^"\\]*(?:\\.[^"\\]*)*)")?/;
+/** One escape of a string that Rust quoted: a code point, or one letter. */
+const RUST_ESCAPE = /\\(?:u\{([0-9a-fA-F]{1,5}|10[0-9a-fA-F]{4})\}|(.))/g;
+const LETTERS: Readonly<Record<string, string>> = { n: "\n", r: "\r", t: "\t", 0: "\0" };
+
+/** Every string in a value of JSON. */
+function stringsOf(value: unknown): string[] {
+  const found: string[] = [];
+  const open = [value];
+  while (open.length) {
+    const next = open.pop();
+    if (typeof next === "string") found.push(next);
+    else if (next && typeof next === "object") open.push(...Object.values(next).reverse());
+  }
+  return found;
+}
+
+/**
+ * What the image service answered in one failed call: its HTTP status and the `code` and `type` of its JSON body, which
+ * are the service's own and which no prompt changes, and its free text, which can quote the prompt. A body that is not
+ * JSON has no code or type, and the whole line is its free text.
+ */
+function serviceAnswer(line: string): { readonly status: string; readonly codes: string; readonly texts: string[] } {
+  const [, status = "", quoted] = SERVICE_ANSWER.exec(line) ?? [];
+  let body: any = null;
+  if (quoted !== undefined) {
+    const plain = quoted.replace(RUST_ESCAPE, (_, point: string | undefined, letter: string) =>
+      point ? String.fromCodePoint(parseInt(point, 16)) : LETTERS[letter] ?? letter);
+    try {
+      body = JSON.parse(plain);
+    } catch {
+      body = null;
+    }
+  }
+  if (!body || typeof body !== "object") return { status, codes: "", texts: [line] };
+  const error = body.error && typeof body.error === "object" ? body.error : body;
+  const codes = [error.code, error.type].filter((value) => typeof value === "string").join(" ");
+  return { status, codes, texts: stringsOf(body) };
+}
+
 const signedOut = (home: string, words: string): Response =>
   failure(401, "codex_login", `codex is not signed in with a ChatGPT subscription. ${signInWords(home)} ${words}`.trim());
 
@@ -275,16 +316,22 @@ function noPicture(work: Work, events: readonly any[], log: string, code: number
   // log decides nothing but a refusal, which only declines the request that forged it.
   const failed = toolErrors(log);
   const service = failed.filter((error) => error.startsWith("image generation "));
+  const answers = service.map(serviceAnswer);
   const doubted = service.length < failed.length;
   const told = doubted ? [...service, ...faults] : service.length ? service : [...faults, ...said];
-  // An answer can quote the prompt, and the words of the prompt decide nothing. Only a prompt that holds such words is
+  const words = told.join(" ").replace(/\s+/g, " ").trim();
+  const shown = (doubted ? failed.join(" ") : words).slice(0, 600);
+  // Free text can quote the prompt, and the words of the prompt decide nothing. Only a prompt that holds such words is
   // taken out: a short one is also a part of other words.
   const { prompt } = work.job;
-  const all = told.join(" ");
   const quotable = [DECLINED, SPENT, BUSY, SIGNED_OUT].some((pattern) => pattern.test(prompt));
-  const words = (quotable ? all.split(prompt).join(" ") : all).replace(/\s+/g, " ").trim();
-  const shown = (doubted ? failed.join(" ") : words).slice(0, 600);
-  if (DECLINED.test(words)) {
+  const answered = answers.flatMap((answer) => answer.texts);
+  const free = (doubted ? [...answered, ...faults] : service.length ? answered : [...faults, ...said])
+    .map((text) => (quotable ? String(text ?? "").split(prompt).join(" ") : String(text ?? "")))
+    .join(" ").replace(/\s+/g, " ");
+  const codes = answers.map((answer) => answer.codes).join(" ");
+  const statuses = answers.map((answer) => answer.status);
+  if (DECLINED.test(codes) || DECLINED.test(free)) {
     const sentence = "Your request was rejected by the safety system.";
     const at = words.search(/your request was rejected by the safety system/i);
     return failure(400, "moderation_blocked", (at >= 0 ? words.slice(at) : `${sentence} ${words}`).slice(0, 600));
@@ -292,10 +339,16 @@ function noPicture(work: Work, events: readonly any[], log: string, code: number
   const noPictureAnswer = (): Response => failure(502, "codex_failed",
     `codex made no picture (exit ${code}): ${shown || stderr.replace(/\s+/g, " ").trim().slice(-300) || "codex gave no reason"}`);
   if (doubted) return noPictureAnswer();
-  if (SPENT.test(words)) return failure(429, "codex_quota", `the Codex subscription limit is used up: ${shown}`);
-  if (BUSY.test(words)) return failure(429, "rate_limit_exceeded", `too many requests on the Codex subscription: ${shown}`);
-  if (SIGNED_OUT.test(words)) return signedOut(work.login.home, shown);
-  return noPictureAnswer();
+  const limited = (evidence: string, answeredWith: readonly string[]): Response | null => {
+    if (SPENT.test(evidence)) return failure(429, "codex_quota", `the Codex subscription limit is used up: ${shown}`);
+    if (answeredWith.includes("429") || BUSY.test(evidence)) {
+      return failure(429, "rate_limit_exceeded", `too many requests on the Codex subscription: ${shown}`);
+    }
+    if (answeredWith.includes("401") || SIGNED_OUT.test(evidence)) return signedOut(work.login.home, shown);
+    return null;
+  };
+  // The service's status and fields decide first, then the free text.
+  return limited(codes, statuses) ?? limited(free, []) ?? noPictureAnswer();
 }
 
 /** The first picture in a run's folder. */

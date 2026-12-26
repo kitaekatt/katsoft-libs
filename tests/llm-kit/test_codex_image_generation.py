@@ -140,8 +140,8 @@ def codex(monkeypatch, tmp_path):
     clear_codex_auth_cache()
 
 
-def generate(output: Path, *extra: str, model: str = "artist") -> int:
-    return main(["image", "generate", "--model", model, "--prompt", "a red kite", "--output", str(output), *extra])
+def generate(output: Path, *extra: str, model: str = "artist", prompt: str = "a red kite") -> int:
+    return main(["image", "generate", "--model", model, "--prompt", prompt, "--output", str(output), *extra])
 
 
 # --- the registry ------------------------------------------------------------------------
@@ -371,7 +371,7 @@ def logged(*lines: str) -> str:
 @pytest.mark.parametrize("case", CASES, ids=[case["name"] for case in CASES])
 def test_the_reason_comes_from_the_log_of_the_failed_tool(codex, tmp_path, capsys, case):
     codex.set(picture=None, says=case["said"], log=logged(*case["log"]), error=case.get("turn_error"))
-    assert generate(tmp_path / "kite.png") == 1
+    assert generate(tmp_path / "kite.png", prompt=case.get("prompt", "p")) == 1
     lines, error = reports(capsys)
     message = error.strip().splitlines()[-1]
     assert message.startswith(STARTS[case["reason"]]) and case["words"] in message

@@ -1,5 +1,5 @@
 {
- "description": "Shared cases for why a Codex picture run made no picture, for a reader in any language. Every value is made up. `log` is the lines of codex's stderr under RUST_LOG=off,codex_core::tools::router=error, one for each failed tool call. codex prints the image service's error body as a quoted string, on one line, and a file path raw, so a path with line breaks can forge a whole line. `said` is the model's last answer and `turn_error` the message of a failed turn. Rule: the words of a call that start with `image generation ` are the image service's. When the log holds any failed call with other words, the reason is moderation_blocked (the refusal is in the service's words or a turn's error) or codex_failed with the words of the failed calls, never another reason. `reason` is one of moderation_blocked, codex_quota, rate_limit_exceeded, codex_login and codex_failed, and `words` is a part of the message.",
+ "description": "Shared cases for why a Codex picture run made no picture, for a reader in any language. Every value is made up. `log` is the lines of codex's stderr under RUST_LOG=off,codex_core::tools::router=error, one for each failed tool call. codex prints the image service's error body as a quoted string, on one line, and a file path raw, so a path with line breaks can forge a whole line. `said` is the model's last answer and `turn_error` the message of a failed turn. `prompt` is the request's prompt, `p` when a case has none. The HTTP status of a service line and the `code` and `type` of its quoted JSON body decide first, and no prompt changes them; a refusal anywhere comes before them. The prompt is taken out of free text only: the model's answer, a turn's error and the strings of a body. A body that is not JSON is free text. Rule: the words of a call that start with `image generation ` are the image service's. When the log holds any failed call with other words, the reason is moderation_blocked (the refusal is in the service's words or a turn's error) or codex_failed with the words of the failed calls, never another reason. `reason` is one of moderation_blocked, codex_quota, rate_limit_exceeded, codex_login and codex_failed, and `words` is a part of the message.",
  "cases": [
   {
    "name": "refusal-late-in-the-body",
@@ -101,6 +101,126 @@
    "said": "undefined",
    "reason": "codex_failed",
    "words": "unable to read referenced image at `"
+  },
+  {
+   "name": "the-prompt-is-the-refusal-code",
+   "prompt": "moderation_blocked",
+   "log": [
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=image generation failed: http 400 Bad Request: Some(\"{\\r\\n  \\\"error\\\": {\\r\\n    \\\"message\\\": \\\"Blocked.\\\",\\r\\n    \\\"code\\\": \\\"moderation_blocked\\\",\\r\\n    \\\"type\\\": \\\"image_generation_user_error\\\"\\r\\n  }\\r\\n}\\r\\n\")"
+   ],
+   "said": "undefined",
+   "reason": "moderation_blocked",
+   "words": "moderation_blocked"
+  },
+  {
+   "name": "the-prompt-is-the-spent-limit-type",
+   "prompt": "usage_limit_reached",
+   "log": [
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=image generation failed: http 429 Too Many Requests: Some(\"{\\r\\n  \\\"error\\\": {\\r\\n    \\\"type\\\": \\\"usage_limit_reached\\\"\\r\\n  }\\r\\n}\\r\\n\")"
+   ],
+   "said": "undefined",
+   "reason": "codex_quota",
+   "words": "usage_limit_reached"
+  },
+  {
+   "name": "the-prompt-is-429",
+   "prompt": "429",
+   "log": [
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=image generation failed: http 429 Too Many Requests: Some(\"{\\r\\n  \\\"error\\\": {\\r\\n    \\\"type\\\": \\\"rate_limit_exceeded\\\",\\r\\n    \\\"message\\\": \\\"slow down\\\"\\r\\n  }\\r\\n}\\r\\n\")"
+   ],
+   "said": "undefined",
+   "reason": "rate_limit_exceeded",
+   "words": "slow down"
+  },
+  {
+   "name": "the-prompt-is-401-unauthorized",
+   "prompt": "401 Unauthorized",
+   "log": [
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=image generation failed: http 401 Unauthorized: Some(\"{\\r\\n  \\\"error\\\": {\\r\\n    \\\"message\\\": \\\"expired\\\"\\r\\n  }\\r\\n}\\r\\n\")"
+   ],
+   "said": "undefined",
+   "reason": "codex_login",
+   "words": "401 Unauthorized"
+  },
+  {
+   "name": "the-prompt-is-a-word-of-the-body",
+   "prompt": "limit",
+   "log": [
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=image generation failed: http 429 Too Many Requests: Some(\"{\\r\\n  \\\"error\\\": {\\r\\n    \\\"type\\\": \\\"usage_limit_reached\\\",\\r\\n    \\\"message\\\": \\\"The usage limit has been reached\\\"\\r\\n  }\\r\\n}\\r\\n\")"
+   ],
+   "said": "undefined",
+   "reason": "codex_quota",
+   "words": "usage_limit_reached"
+  },
+  {
+   "name": "only-the-answer-quotes-the-prompt",
+   "prompt": "a usage limit",
+   "log": [],
+   "said": "I did not draw a usage limit",
+   "reason": "codex_failed",
+   "words": "I did not draw"
+  },
+  {
+   "name": "only-the-body-message-quotes-the-prompt",
+   "prompt": "a \"usage limit\"\nposter",
+   "log": [
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=image generation failed: http 400 Bad Request: Some(\"{\\r\\n  \\\"error\\\": {\\r\\n    \\\"code\\\": \\\"invalid_value\\\",\\r\\n    \\\"message\\\": \\\"Bad words: a \\\\\\\"usage limit\\\\\\\"\\\\nposter\\\"\\r\\n  }\\r\\n}\\r\\n\")"
+   ],
+   "said": "undefined",
+   "reason": "codex_failed",
+   "words": "invalid_value"
+  },
+  {
+   "name": "a-refusal-code-after-a-rate-limit",
+   "prompt": "moderation_blocked",
+   "log": [
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=image generation failed: http 429 Too Many Requests: Some(\"{\\r\\n  \\\"error\\\": {\\r\\n    \\\"type\\\": \\\"rate_limit_exceeded\\\",\\r\\n    \\\"message\\\": \\\"slow down\\\"\\r\\n  }\\r\\n}\\r\\n\")",
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=image generation failed: http 400 Bad Request: Some(\"{\\r\\n  \\\"error\\\": {\\r\\n    \\\"message\\\": \\\"Blocked.\\\",\\r\\n    \\\"code\\\": \\\"moderation_blocked\\\",\\r\\n    \\\"type\\\": \\\"image_generation_user_error\\\"\\r\\n  }\\r\\n}\\r\\n\")"
+   ],
+   "said": "undefined",
+   "reason": "moderation_blocked",
+   "words": "moderation_blocked"
+  },
+  {
+   "name": "a-refusal-in-words-after-a-rate-limit",
+   "prompt": "p",
+   "log": [
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=image generation failed: http 429 Too Many Requests: Some(\"{\\r\\n  \\\"error\\\": {\\r\\n    \\\"type\\\": \\\"rate_limit_exceeded\\\",\\r\\n    \\\"message\\\": \\\"slow down\\\"\\r\\n  }\\r\\n}\\r\\n\")",
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=image generation failed: http 400 Bad Request: Some(\"{\\r\\n  \\\"error\\\": {\\r\\n    \\\"message\\\": \\\"Your request was rejected by the safety system.\\\"\\r\\n  }\\r\\n}\\r\\n\")"
+   ],
+   "said": "undefined",
+   "reason": "moderation_blocked",
+   "words": "rejected by the safety system"
+  },
+  {
+   "name": "a-refusal-body-with-an-escape-of-rust",
+   "prompt": "moderation_blocked",
+   "log": [
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=image generation failed: http 400 Bad Request: Some(\"{\\\"error\\\":{\\\"code\\\":\\\"moderation_blocked\\\",\\\"message\\\":\\\"B\\u{200b}\\\"}}\")"
+   ],
+   "said": "undefined",
+   "reason": "moderation_blocked",
+   "words": "moderation_blocked"
+  },
+  {
+   "name": "the-status-of-a-body-that-is-not-json",
+   "prompt": "401 Unauthorized",
+   "log": [
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=image generation failed: http 401 Unauthorized: Some(\"<html>\\r\\n<title>expired</title>\\r\\n</html>\\r\\n\")"
+   ],
+   "said": "undefined",
+   "reason": "codex_login",
+   "words": "expired"
+  },
+  {
+   "name": "a-refusal-in-a-body-that-is-not-json",
+   "prompt": "p",
+   "log": [
+    "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error=image generation failed: http 400 Bad Request: Some(\"<html>blocked by our content policy</html>\")"
+   ],
+   "said": "undefined",
+   "reason": "moderation_blocked",
+   "words": "content policy"
   }
  ]
 }

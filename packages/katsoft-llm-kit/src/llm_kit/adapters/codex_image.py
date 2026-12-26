@@ -91,6 +91,13 @@ _NO_REASON = re.compile(r"\W*(?:done|undefined)\W*$", re.IGNORECASE)
 _TOOL_LOG = "off,codex_core::tools::router=error"
 #: The words of one failed tool call: the image service's error body is printed as a quoted string, on the same line.
 _TOOL_ERROR = re.compile(r" ERROR codex_core::tools::router: error=(.*)")
+#: A failed image call: the HTTP status, then the service's error body, if any, as Rust quotes a string.
+_SERVICE_ANSWER = re.compile(
+    r"image generation failed: (?:http|unexpected status) (\d{3})\b[^:]*"
+    r'(?::\s*(?:Some\()?"([^"\\]*(?:\\.[^"\\]*)*)")?')
+#: One escape of a string that Rust quoted: a code point, or one letter.
+_RUST_ESCAPE = re.compile(r"\\(?:u\{([0-9a-fA-F]{1,5}|10[0-9a-fA-F]{4})\}|(.))")
+_LETTERS = {"n": "\n", "r": "\r", "t": "\t", "0": "\0"}
 
 
 class CodexImageError(RuntimeError):
@@ -233,6 +240,44 @@ def _remove(folder: Optional[Path]) -> None:
         shutil.rmtree(folder)
 
 
+def _strings(value: Any) -> list[str]:
+    """Every string in a value of JSON."""
+    found, open_ = [], [value]
+    while open_:
+        item = open_.pop()
+        if isinstance(item, str):
+            found.append(item)
+        elif isinstance(item, (dict, list)):
+            open_.extend(reversed(list(item.values() if isinstance(item, dict) else item)))
+    return found
+
+
+def _service_answer(line: str) -> tuple[str, str, list[str]]:
+    """What the image service answered in one failed call: status, codes and free text.
+
+    The HTTP status and the ``code`` and ``type`` of the JSON body are the
+    service's own, and no prompt changes them; the body's strings can quote the
+    prompt. A body that is not JSON has no code or type, and the whole line is
+    its free text.
+    """
+    match = _SERVICE_ANSWER.match(line)
+    status, quoted = match.groups() if match else ("", None)
+    body = None
+    if quoted is not None:
+        plain = _RUST_ESCAPE.sub(
+            lambda escape: chr(int(escape[1], 16)) if escape[1] else _LETTERS.get(escape[2], escape[2]), quoted)
+        try:
+            body = json.loads(plain)
+        except (ValueError, RecursionError):
+            body = None
+    if not isinstance(body, (dict, list)):
+        return status, "", [line]
+    error = body.get("error") if isinstance(body, dict) else None
+    error = error if isinstance(error, dict) else body if isinstance(body, dict) else {}
+    codes = " ".join(value for value in (error.get("code"), error.get("type")) if isinstance(value, str))
+    return status, codes, _strings(body)
+
+
 def _failure(prompt: str, events: list[dict[str, Any]], log: str, returncode: int, home: Path) -> CodexImageError:
     """Why the run made no picture: from codex's log of its failed tool first, then from what codex said.
 
@@ -243,8 +288,11 @@ def _failure(prompt: str, events: list[dict[str, Any]], log: str, returncode: in
     breaks and text that reads as more of the log. codex writes its own words
     before a path, so once any failed call is not the service's, the answer is a
     refusal, which only declines the request that forged it, or what failed:
-    never a spent limit, too many requests or a lost login. The words of the
-    prompt decide nothing either.
+    never a spent limit, too many requests or a lost login.
+
+    The service's HTTP status and its body's ``code`` and ``type`` decide first,
+    and no prompt changes them; a refusal anywhere comes before them. The prompt
+    is taken out of free text only.
     """
     # The failed turn comes first: the message is cut, and an earlier error is of a try that codex made again.
     faults = [(event.get("error") or {}).get("message") for event in events if event.get("type") == "turn.failed"]
@@ -253,29 +301,36 @@ def _failure(prompt: str, events: list[dict[str, Any]], log: str, returncode: in
             if item.get("type") == "agent_message" and not _NO_REASON.match(str(item.get("text")))]
     failed = [error.strip() for error in _TOOL_ERROR.findall(log)]
     service = [error for error in failed if error.startswith("image generation ")]
+    answers = [_service_answer(error) for error in service]
     doubted = len(service) < len(failed)
     told = service + faults if doubted else service or faults + said
-    words = " ".join(str(part) for part in told if part)
-    # An answer can quote the prompt. Only a prompt that holds such words is taken out: a short one is also a part of
-    # other words.
-    if any(pattern.search(prompt) for pattern in (_DECLINED, _SPENT, _BUSY, _SIGNED_OUT)):
-        words = words.replace(prompt, " ")
-    words = " ".join(words.split())
+    words = " ".join(" ".join(str(part) for part in told if part).split())
     shown = (" ".join(" ".join(failed).split()) if doubted else words)[:600]
-    if _DECLINED.search(words):
+    # Free text can quote the prompt. Only a prompt that holds such words is taken out: a short one is also a part of
+    # other words.
+    answered = [text for _, _, texts in answers for text in texts]
+    parts = [str(part) for part in (answered + faults if doubted else answered if service else faults + said) if part]
+    if any(pattern.search(prompt) for pattern in (_DECLINED, _SPENT, _BUSY, _SIGNED_OUT)):
+        parts = [part.replace(prompt, " ") for part in parts]
+    free = " ".join(" ".join(parts).split())
+    codes = " ".join(code for _, code, _ in answers)
+    statuses = [status for status, _, _ in answers]
+    if _DECLINED.search(codes) or _DECLINED.search(free):
         refusal = re.search("your request was rejected by the safety system", words, re.IGNORECASE)
         message = (words[refusal.start():] if refusal else f"Your request was rejected by the safety system. {words}")[:600]
         return CodexImageError(message, declined=message)
     if not doubted:
-        if _SPENT.search(words):
-            return CodexImageError(f"the Codex subscription limit is used up: {shown}")
-        if _BUSY.search(words):
-            return CodexImageError(f"too many requests on the Codex subscription: {shown}")
-        if _SIGNED_OUT.search(words):
-            return CodexImageError(
-                f"codex is not signed in with a ChatGPT subscription. Sign in on this machine (CODEX_HOME={home} "
-                "codex login --device-auth), or import a new credential (run llm-kit login codex, then give its string "
-                f"as {CODEX_LOGIN_ENV}). {shown}")
+        # The service's status and fields decide first, then the free text.
+        for evidence, answered_with in ((codes, statuses), (free, [])):
+            if _SPENT.search(evidence):
+                return CodexImageError(f"the Codex subscription limit is used up: {shown}")
+            if "429" in answered_with or _BUSY.search(evidence):
+                return CodexImageError(f"too many requests on the Codex subscription: {shown}")
+            if "401" in answered_with or _SIGNED_OUT.search(evidence):
+                return CodexImageError(
+                    f"codex is not signed in with a ChatGPT subscription. Sign in on this machine (CODEX_HOME={home} "
+                    "codex login --device-auth), or import a new credential (run llm-kit login codex, then give its "
+                    f"string as {CODEX_LOGIN_ENV}). {shown}")
     reason = shown or " ".join(log.split())[-300:] or "codex gave no reason"
     return CodexImageError(f"codex made no picture (exit {returncode}): {reason}")
 

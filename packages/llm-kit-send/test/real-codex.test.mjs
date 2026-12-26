@@ -38,8 +38,8 @@ function picture() {
 const MADE = picture().toString("base64");
 /** What codex 0.174.0 logs when it does not read a file that the image tool names. */
 const REFUSED_READ = /unable to read referenced image/;
-const DECLINE = { error: { code: "moderation_blocked", type: "image_generation_user_error",
-  message: "Your request was rejected by the safety system. safety_violations=[sexual]." } };
+// The refusal is in the code alone. The zero-width space is one that codex logs as an escape which JSON does not have.
+const DECLINE = { error: { code: "moderation_blocked", type: "image_generation_user_error", message: "Blocked.\u200b" } };
 
 /** The paths that codex gave the attached pictures, as the conversation labels them. */
 const attachedPaths = (sent) => sent.input.flatMap((item) => (item.content ?? [])
@@ -221,8 +221,8 @@ describe("the real codex holds the run's read limit", { skip: REAL ? false : "se
     });
   }
 
-  test("a refusal of the image service keeps its code", { timeout: 180_000 }, async () => {
-    const answer = await draw({}, { decline: true });
+  test("a refusal of the image service keeps its code, whatever the prompt holds", { timeout: 180_000 }, async () => {
+    const answer = await draw({ prompt: "moderation_blocked" }, { decline: true });
     assert.equal(answer.status, 400, answer.said);
     assert.equal(answer.failure.error.code, "moderation_blocked");
     assert.equal(answer.imageCalls.length, 1);
