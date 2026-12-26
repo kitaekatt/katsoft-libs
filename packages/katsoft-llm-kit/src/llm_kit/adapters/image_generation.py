@@ -21,8 +21,9 @@ from llm_kit.registry.model_family import ModelResolutionError
 class ImageGenerationError(RuntimeError):
     """An image request or returned PNG did not satisfy the generation contract.
 
-    ``declined`` is what Codex said when it made no picture because the request
-    was refused for safety, else ``None``. Only the Codex route sets it.
+    ``declined`` is the refusal, in Codex's words where it gave any, when Codex
+    made no picture because the request was refused for safety, else ``None``.
+    Only the Codex route sets it.
     """
 
     def __init__(self, message: str, *, declined: Optional[str] = None) -> None:
@@ -43,7 +44,9 @@ def generate_image(
     dimensions must be positive multiples of 16; ``seed`` is optional and only
     for a transport; ``timeout`` is the limit in seconds of the request or the
     Codex run; ``references`` are up to 5 reference pictures in order, only for
-    Codex; ``cwd`` is the directory a Codex run works in (default: the current one);
+    Codex; ``cwd`` is the directory the Codex model catalogue is read in (default:
+    the current one), and the run itself works in a folder of its own, where codex's
+    tools read no file outside it but the system files codex needs;
     ``before_write`` is called once, when the picture is complete and about to
     move to ``output``. An exception before that move leaves ``output`` as it was
     and no temporary file.
@@ -53,12 +56,12 @@ def generate_image(
     the image tool of Codex takes no size, so the two sizes can differ.
     Raises: ``ImageGenerationError`` for invalid input, transport/API failures,
     malformed responses, a transport's PNG whose dimensions do not match the
-    request, a Codex run that made no picture, or a Codex entry whose model or
-    effort is not in the Codex catalogue. Its ``declined`` tells a refusal for
+    request, a Codex run that made no picture, a codex older than 0.174.0, or a
+    Codex entry whose model or effort is not in the Codex catalogue. Its ``declined`` tells a refusal for
     safety from the other failures. It checks no cost: a Codex run is on
     the subscription only when :func:`llm_kit.adapters.harness_auth.codex_auth`
     says so. An exception from outside (``KeyboardInterrupt``) ends the Codex
-    process and removes the run's picture folder; signals are the caller's.
+    process and removes the run's folders; signals are the caller's.
     """
     if entry.output != "image":
         raise ImageGenerationError(f"endpoint {entry.id!r} is not configured for image output")

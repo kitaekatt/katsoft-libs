@@ -36,6 +36,8 @@ from test_runner_stops_processes import HOLD, assert_ended, end_leftovers, held
 
 THREAD = "01a169d7-9be6-7a73-acdc-e42674bb0079"
 DECLINE = "Your request was rejected by the safety system. safety_violations=[violence]."
+SENTENCE = "Your request was rejected by the safety system."
+SIGN_IN = "codex is not signed in with a ChatGPT subscription. Sign in on this machine"
 SRC = Path(__file__).resolve().parents[2] / "packages/katsoft-llm-kit/src"
 posix_only = pytest.mark.skipif(os.name == "nt", reason="Windows ends a process without running its handlers")
 
@@ -46,7 +48,8 @@ plan = json.loads((here / "plan.json").read_text())
 args = sys.argv[1:]
 stdin = sys.stdin.read() if args[0] == "exec" else ""
 with (here / "calls.jsonl").open("a") as log:
-    log.write(json.dumps({"argv": args, "stdin": stdin, "cwd": os.getcwd()}) + "\\n")
+    log.write(json.dumps({"argv": args, "stdin": stdin, "cwd": os.getcwd(),
+                          "rust_log": os.environ.get("RUST_LOG")}) + "\\n")
 stage = {"login": "login", "doctor": "doctor", "--version": "version", "debug": "catalogue", "exec": "picture"}[args[0]]
 if plan.get("hold") == stage != "picture":
     hold(here)
@@ -68,6 +71,7 @@ else:
     if plan.get("hold") == stage:
         sys.stdout.flush()
         hold(here)
+    sys.stderr.write(plan.get("log", ""))
     if plan.get("echo_prompt"):
         sys.stderr.write(stdin)
     if plan.get("event_error"):
@@ -177,21 +181,66 @@ def test_a_picture_is_made_on_the_subscription_and_reported(codex, tmp_path, cap
     assert not any("a red kite" in part for part in run["argv"])
 
 
-def test_the_run_can_write_nothing_and_reads_no_user_config_or_project_document(codex, tmp_path):
+def values(argv: list, flag: str) -> list:
+    return [argv[i + 1] for i, part in enumerate(argv) if part == flag]
+
+
+def permitted(argv: list) -> Path:
+    """The one folder that the run's permission profile lets codex's tools read, beside what codex needs."""
+    settings = values(argv, "-c")
+    assert 'default_permissions="llm_kit"' in settings
+    profile, = [setting for setting in settings if setting.startswith("permissions.")]
+    key, value = profile.split("=", 1)
+    assert key == "permissions.llm_kit.filesystem"
+    head, tail = '{":minimal"="read", ', '="read"}'
+    assert value.startswith(head) and value.endswith(tail), value
+    return Path(json.loads(value[len(head):-len(tail)]))
+
+
+def test_the_run_reads_its_own_folder_and_no_user_config_or_project_document(codex, tmp_path):
     assert generate(tmp_path / "kite.png") == 0
-    argv = codex.runs()[0]["argv"]
-    assert argv[argv.index("-s") + 1] == "read-only"
+    run, = codex.runs()
+    argv = run["argv"]
+    # `-s` would name a sandbox mode, which reads the whole disk; codex takes none beside a permission profile.
+    assert "-s" not in argv and "--sandbox" not in argv
+    folder = permitted(argv)
+    # The real path, which the system's sandbox compares. It is the run's own, not the caller's, and it goes with the run.
+    assert Path(run["cwd"]).parent == folder and Path(values(argv, "-C")[0]) == Path(run["cwd"])
+    assert folder != tmp_path.resolve() and tmp_path.resolve() not in folder.parents[:1]
+    assert not folder.exists()
     assert "--ignore-user-config" in argv and "features.shell_tool=false" in argv
+    assert "features.view_image=false" in argv  # the other tool of codex that reads a file the model names
     assert "project_doc_max_bytes=0" in argv  # no AGENTS.md of the directory steers the run
     assert not any("network_access=true" in part for part in argv)
     assert 'approval_policy="never"' in argv  # nobody, a reviewer model included, can approve a step out of the sandbox
     assert argv[argv.index("-m") + 1] == "gpt-6.2-sol" and "model_reasoning_effort=low" in argv
 
 
+@pytest.mark.parametrize("version", ["0.173.9", "0.99.0", "made-up"])
+def test_a_codex_that_may_read_any_file_is_refused_before_it_runs(codex, tmp_path, capsys, version):
+    codex.set(version=version)
+    fx.write_cache(codex.home, fx.cache(fetched_at=datetime.now(timezone.utc), client_version=version))
+    assert generate(tmp_path / "kite.png") == 1
+    error = capsys.readouterr().err
+    assert f'codex --version said "codex-cli {version}"' in error
+    assert "needs codex 0.174.0 or newer" in error and "update codex" in error
+    assert codex.runs() == [] and not (tmp_path / "kite.png").exists()
+
+
+@pytest.mark.parametrize("version", ["0.174.0", "0.181.0-alpha.23", "1.0.0"])
+def test_the_first_checked_codex_and_newer_ones_make_pictures(codex, tmp_path, version):
+    codex.set(version=version)
+    fx.write_cache(codex.home, fx.cache(fetched_at=datetime.now(timezone.utc), client_version=version))
+    assert generate(tmp_path / "kite.png") == 0
+
+
 def test_a_picture_leaves_no_saved_codex_session_and_other_runs_are_as_before(codex, tmp_path):
     assert generate(tmp_path / "kite.png") == 0
     assert "--ephemeral" in codex.runs()[0]["argv"]
-    assert "--ephemeral" not in build_codex_exec_argv(root=tmp_path, argv_prefix=["codex"])
+    # The permission profile and the missing `-s` are of picture runs only.
+    text_run = build_codex_exec_argv(root=tmp_path, argv_prefix=["codex"])
+    assert "--ephemeral" not in text_run and values(text_run, "-s") == ["workspace-write"]
+    assert not any("permissions" in part for part in text_run)
 
 
 def test_the_copy_in_the_codex_home_is_removed_and_other_threads_are_kept(codex, tmp_path):
@@ -203,15 +252,21 @@ def test_the_copy_in_the_codex_home_is_removed_and_other_threads_are_kept(codex,
     assert other.read_bytes() == b"theirs"
 
 
-def test_references_are_attached_in_order(codex, tmp_path):
-    for name in ("one.png", "two.png"):
-        (tmp_path / name).write_bytes(_png(16, 16))
+def test_references_reach_the_tool_from_the_conversation_in_order(codex, tmp_path):
+    for name, size in (("one.png", 16), ("two.png", 32)):
+        (tmp_path / name).write_bytes(_png(size, size))
     assert generate(tmp_path / "kite.png", "--reference", "one.png", "--reference", "two.png") == 0
-    argv = codex.runs()[0]["argv"]
-    attached = [argv[i + 1] for i, part in enumerate(argv) if part == "-i"]
-    assert [Path(path).name for path in attached] == ["one.png", "two.png"]
-    assert all(os.path.isabs(path) for path in attached)
-    assert "reference" in codex.runs()[0]["stdin"]
+    run, = codex.runs()
+    attached = [Path(path) for path in values(run["argv"], "-i")]
+    # Copies in the run's own folder: the caller's paths are neither readable nor shown to the model.
+    assert [path.name for path in attached] == ["picture-1.png", "picture-2.png"]
+    assert [path.parent for path in attached] == [permitted(run["argv"])] * 2
+    assert "num_last_images_to_include 2" in run["stdin"] and "no file paths" in run["stdin"]
+
+
+def test_a_run_without_references_names_no_attached_picture(codex, tmp_path):
+    assert generate(tmp_path / "kite.png") == 0
+    assert "num_last_images_to_include" not in codex.runs()[0]["stdin"]
 
 
 # --- it never spends ---------------------------------------------------------------------
@@ -238,7 +293,7 @@ def test_anything_but_a_chatgpt_login_is_refused_before_the_run(codex, tmp_path,
 @pytest.mark.parametrize("plan, words", [
     ({"picture": None, "says": DECLINE}, "rejected by the safety system"),
     ({"picture": None, "says": "", "error": "usage limit reached", "exit": 1}, "usage limit reached"),
-    ({"picture": None, "says": "done"}, "made no picture"),
+    ({"picture": None, "says": "done"}, "codex gave no reason"),
     ({"picture": b"GIF89a, not a PNG".hex()}, "PNG"),
 ])
 def test_a_run_with_no_usable_picture_fails_with_the_words_of_codex(codex, tmp_path, capsys, plan, words):
@@ -254,24 +309,75 @@ def reports(capsys) -> tuple[list[dict], str]:
     return [json.loads(line) for line in captured.out.splitlines()], captured.err
 
 
-@pytest.mark.parametrize("plan", [
-    {"says": "", "error": "Your request was rejected by the Safety System."},
-    {"says": "", "event_error": "400 moderation_blocked", "exit": 1},
-    {"says": "safety_violations=[violence]"},
-    {"says": "That request breaks our Content Policy."},
-    {"says": "I can't help with that."},
-    {"says": "I can\u2019t assist with this picture."},
-    {"says": "I cannot help with that."},
-    {"says": "I am unable to assist with that."},
+@pytest.mark.parametrize("plan, reason", [
+    ({"says": "", "error": "Your request was rejected by the Safety System."},
+     "Your request was rejected by the Safety System."),
+    ({"says": "", "event_error": "400 moderation_blocked", "exit": 1}, f"{SENTENCE} 400 moderation_blocked"),
+    ({"says": "safety_violations=[violence]"}, f"{SENTENCE} safety_violations=[violence]"),
+    ({"says": "That request breaks our Content Policy."}, f"{SENTENCE} That request breaks our Content Policy."),
+    ({"says": "I can't help with that."}, f"{SENTENCE} I can't help with that."),
+    ({"says": "I can\u2019t assist with this picture."}, f"{SENTENCE} I can\u2019t assist with this picture."),
+    ({"says": "I cannot help with that."}, f"{SENTENCE} I cannot help with that."),
+    ({"says": "I am unable to assist with that."}, f"{SENTENCE} I am unable to assist with that."),
 ])
-def test_a_decline_is_reported_as_one_json_line(codex, tmp_path, capsys, plan):
+def test_a_decline_is_reported_as_one_json_line(codex, tmp_path, capsys, plan, reason):
     codex.set(picture=None, **plan)
-    words = plan.get("event_error") or plan.get("error") or plan["says"]
     assert generate(tmp_path / "kite.png") == 1
     lines, error = reports(capsys)
-    assert lines == [{"protocol": 1, "kind": "image", "status": "declined", "endpoint": "artist", "reason": words}]
-    assert f"codex made no picture (exit {plan.get('exit', 0)}): {words}" in error
+    assert lines == [{"protocol": 1, "kind": "image", "status": "declined", "endpoint": "artist", "reason": reason}]
+    assert reason in error
     assert not (tmp_path / "kite.png").exists()
+
+
+# --- the reason from codex's log: it has the tool's own words, which the model can lose --------
+
+
+CASES = json.loads((Path(__file__).resolve().parents[1] / "formats" / "codex-failed-picture" / "cases.json")
+                   .read_text(encoding="utf-8"))["cases"]
+#: How the message of each reason of the shared cases starts.
+STARTS = {
+    "moderation_blocked": SENTENCE[:-1],
+    "codex_quota": "the Codex subscription limit is used up: ",
+    "rate_limit_exceeded": "too many requests on the Codex subscription: ",
+    "codex_login": SIGN_IN,
+    "codex_failed": "codex made no picture (exit ",
+}
+
+
+def logged(*lines: str) -> str:
+    return "".join(f"{line}\n" for line in lines)
+
+
+@pytest.mark.parametrize("case", CASES, ids=[case["name"] for case in CASES])
+def test_the_reason_comes_from_the_log_of_the_failed_tool(codex, tmp_path, capsys, case):
+    codex.set(picture=None, says=case["said"], log=logged(*case["log"]), error=case.get("turn_error"))
+    assert generate(tmp_path / "kite.png") == 1
+    lines, error = reports(capsys)
+    message = error.strip().splitlines()[-1]
+    assert message.startswith(STARTS[case["reason"]]) and case["words"] in message
+    declined = case["reason"] == "moderation_blocked"
+    assert [(line["status"], line["reason"]) for line in lines] == ([("declined", message)] if declined else [])
+    # The filter that gives these lines and no other: no header and no login.
+    assert codex.runs()[0]["rust_log"] == "off,codex_core::tools::router=error"
+
+
+def test_a_refusal_is_found_far_into_a_long_error_body(codex, tmp_path, capsys):
+    body = json.dumps({"error": {"detail": "x" * 20000, "code": "moderation_blocked"}}, indent=2)
+    codex.set(picture=None, says="undefined", log=logged(
+        "2026-12-26T09:00:00.000001Z ERROR codex_core::tools::router: error="
+        f"image generation failed: unexpected status 400 Bad Request: {json.dumps(body)}"))
+    assert generate(tmp_path / "kite.png") == 1
+    line, = reports(capsys)[0]
+    assert line["status"] == "declined" and line["reason"].startswith(SENTENCE) and len(line["reason"]) == 600
+
+
+@pytest.mark.parametrize("says", ["done", "undefined", '"Undefined."', ""])
+def test_a_run_with_no_reason_says_that_codex_gave_none(codex, tmp_path, capsys, says):
+    codex.set(picture=None, says=says)
+    assert generate(tmp_path / "kite.png") == 1
+    error = capsys.readouterr().err
+    assert "codex made no picture (exit 0): codex gave no reason" in error
+    assert "undefined" not in error.lower()
 
 
 @pytest.mark.parametrize("plan", [
@@ -293,7 +399,7 @@ def test_decline_words_in_the_prompt_are_not_a_decline(codex, tmp_path, capsys, 
     assert main(["image", "generate", "--model", "artist", "--prompt", prompt,
                  "--output", str(tmp_path / "kite.png")]) == 1
     lines, error = reports(capsys)
-    assert lines == [] and "codex made no picture" in error
+    assert lines == [] and ("subscription limit is used up" if plan else "codex made no picture") in error
 
 
 def test_a_picture_wins_over_the_words_of_a_decline(codex, tmp_path, capsys):
@@ -333,8 +439,11 @@ def finish(cli: subprocess.Popen) -> tuple[int, str, str]:
 
 @posix_only
 @pytest.mark.parametrize("stop, status", [("SIGTERM", 143), ("SIGINT", 130)])
-def test_a_stop_during_the_picture_run_ends_codex_and_leaves_nothing(codex, tmp_path, stop, status):
+def test_a_stop_during_the_picture_run_ends_codex_and_leaves_nothing(codex, tmp_path, monkeypatch, stop, status):
     codex.set(hold="picture")
+    temporary = tmp_path / "temporary"
+    temporary.mkdir()
+    monkeypatch.setenv("TMPDIR", str(temporary))
     out_folder = tmp_path / "out"
     out_folder.mkdir()
     cli = start(out_folder / "kite.png")
@@ -347,6 +456,7 @@ def test_a_stop_during_the_picture_run_ends_codex_and_leaves_nothing(codex, tmp_
     assert_ended(pids)
     assert list(out_folder.iterdir()) == []
     assert not (codex.home / "generated_images" / THREAD).exists()
+    assert list(temporary.iterdir()) == []  # the run's own folder, which held the copies of the references
 
 
 @posix_only
