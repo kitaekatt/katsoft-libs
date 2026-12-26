@@ -11,6 +11,8 @@ binary is started. ``models describe`` reachability is replaced by "reachable".
 
 Normalized (genuinely volatile) fields, and nothing else:
   * the pytest temp directory in any string -> ``<T>``
+  * the CLI's venv path (``CLI_COMMAND``, ``Scripts/llm-kit.exe`` on Windows) -> the
+    ``bin/llm-kit`` form
   * JSON keys ``*_at`` and ``started_at``/``ended_at`` -> ``<t>``; ``wall_ms`` -> ``<ms>``
   * the package version in ``llm-kit jobs X.Y.Z`` -> ``X.Y.Z`` (a release bump is not an
     output change; the shape is still checked)
@@ -34,6 +36,7 @@ from typing import Any, Optional
 
 import pytest
 
+from llm_kit.registry import constants
 from test_cli_harness import FakeBackend, home, write  # noqa: F401 -- home is a fixture
 
 GOLDENS = Path(__file__).resolve().parent / "goldens" / "cli"
@@ -49,6 +52,7 @@ models:
 """
 
 _TIME_KEYS = {"started_at", "ended_at"}
+_GOLDEN_CLI_COMMAND = "~/.claude/plugins/data/plugins-kit/llm-kit/.venv/bin/llm-kit"
 
 
 def _scrub(value: Any, tmp: PurePath) -> Any:
@@ -65,6 +69,7 @@ def _scrub(value: Any, tmp: PurePath) -> Any:
     if isinstance(value, list):
         return [_scrub(v, tmp) for v in value]
     if isinstance(value, str):
+        value = value.replace(constants.CLI_COMMAND, _GOLDEN_CLI_COMMAND)
         for prefix in (str(tmp), tmp.as_posix()):
             pattern = re.escape(prefix) + r'''(?P<suffix>(?:[\\/][^\s'"<>]*)?)'''
             value = re.sub(pattern, lambda match: "<T>" + match["suffix"].replace("\\", "/"), value)
@@ -137,6 +142,15 @@ def test_windows_temporary_paths_have_portable_golden_values() -> None:
         "json": {"message": r"outside root <T>/proj; pattern \d+"}}
     assert _form(json.dumps({"project_root": str(tmp / "proj")}), tmp) == {
         "json": {"project_root": "<T>/proj"}}
+
+
+def test_the_windows_cli_path_has_the_portable_golden_value(monkeypatch) -> None:
+    from llm_kit.registry import constants
+
+    windows = "~/.claude/plugins/data/plugins-kit/llm-kit/.venv/Scripts/llm-kit.exe"
+    monkeypatch.setattr(constants, "CLI_COMMAND", windows)
+    assert _scrub(f"run `{windows} models` first", PurePath("unused-tmp")) == (
+        "run `~/.claude/plugins/data/plugins-kit/llm-kit/.venv/bin/llm-kit models` first")
 
 
 @pytest.fixture()
