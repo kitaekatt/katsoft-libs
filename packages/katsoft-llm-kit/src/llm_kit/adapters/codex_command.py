@@ -347,13 +347,14 @@ def build_codex_exec_argv(
     ignore_user_config: bool = False,
     codex_config: Optional[dict[str, str]] = None,
     image_paths: Sequence[PathLike] = (),
+    ephemeral: bool = False,
 ) -> list:
     """Build the ONE sanctioned ``codex exec`` invocation.
 
     Emitted shape (stdin ``-`` is ALWAYS last, so the prompt rides stdin and
     never argv)::
 
-        <prefix> exec [--ignore-user-config] -s <sandbox>
+        <prefix> exec [--ignore-user-config] [--ephemeral] -s <sandbox>
             -c windows.sandbox="unelevated"                 # Windows only
             -c sandbox_workspace_write.network_access=true|false
                                       # -s workspace-write: always; true/false
@@ -391,6 +392,8 @@ def build_codex_exec_argv(
     ``$CODEX_HOME/config.toml`` (so no user MCP server, plugin or provider
     entry), while auth still comes from ``CODEX_HOME``.
 
+    ``ephemeral`` emits ``--ephemeral``: codex saves no session files of the run.
+
     ``argv_prefix=None`` resolves the launcher via :func:`resolve_codex_cli`
     (``LLM_KIT_CODEX_EXECUTABLE`` when set, else ``codex`` on PATH) and raises
     RuntimeError when Codex is not on PATH; a misconfigured variable raises
@@ -417,6 +420,8 @@ def build_codex_exec_argv(
     argv.append("exec")
     if ignore_user_config:
         argv.append("--ignore-user-config")
+    if ephemeral:
+        argv.append("--ephemeral")
     argv += ["-s", str(sandbox)]
     if os.name == "nt":
         argv += ["-c", 'windows.sandbox="unelevated"']

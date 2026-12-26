@@ -162,6 +162,7 @@ and `height` in the report are the size that was made, and `requested_width` and
 the size that was asked for. `--reference FILE` attaches a reference picture; repeat it for up to 5.
 `--seed` is only for an image server, and `--reference` only for Codex. From Python, call
 `llm_kit.adapters.image_generation.generate_image()`; it checks no cost.
+A picture run is ephemeral: Codex saves no session of it.
 
 An image entry is never used for text: completions and pipelines refuse it, `models describe` reports
 it as `unroutable`, and it is never a review seat.

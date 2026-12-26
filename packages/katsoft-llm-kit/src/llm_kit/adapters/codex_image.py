@@ -15,7 +15,8 @@ What the image tool decides, not the request:
 
 The run reads no user configuration and no project document, has no shell tool
 and works in a read-only sandbox that no approval can lift. The prompt goes in on stdin, never in the argv.
-The run's picture folder is removed however the run ends, an exception included.
+The run's picture folder is removed however the run ends, an exception included,
+and the run is ephemeral: Codex saves no session of it.
 
 A run with no picture is a decline when its errors or the model's answers hold
 the words of a safety refusal (:data:`_DECLINE`). The prompt and stderr, which
@@ -92,7 +93,7 @@ def make_picture(
         root=cwd, model=resolved.model,
         effort=resolved.check_effort(entry.effort, subject=f"entry {entry.id!r}"),
         sandbox="read-only", network=False, ignore_user_config=True, json_events=True,
-        codex_config={"approval_policy": "never"}, extra_config=_CONFIG, image_paths=references,
+        codex_config={"approval_policy": "never"}, extra_config=_CONFIG, image_paths=references, ephemeral=True,
     )
     lines: list[str] = []
     try:

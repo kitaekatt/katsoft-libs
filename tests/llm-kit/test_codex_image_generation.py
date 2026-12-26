@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 import codex_catalog_fixture as fx
+from llm_kit.adapters.codex_command import build_codex_exec_argv
 from llm_kit.adapters.harness_auth import clear_codex_auth_cache
 from llm_kit.adapters.image_generation import ImageGenerationError, generate_image
 from llm_kit.cli import main
@@ -185,6 +186,12 @@ def test_the_run_can_write_nothing_and_reads_no_user_config_or_project_document(
     assert not any("network_access=true" in part for part in argv)
     assert 'approval_policy="never"' in argv  # nobody, a reviewer model included, can approve a step out of the sandbox
     assert argv[argv.index("-m") + 1] == "gpt-6.2-sol" and "model_reasoning_effort=low" in argv
+
+
+def test_a_picture_leaves_no_saved_codex_session_and_other_runs_are_as_before(codex, tmp_path):
+    assert generate(tmp_path / "kite.png") == 0
+    assert "--ephemeral" in codex.runs()[0]["argv"]
+    assert "--ephemeral" not in build_codex_exec_argv(root=tmp_path, argv_prefix=["codex"])
 
 
 def test_the_copy_in_the_codex_home_is_removed_and_other_threads_are_kept(codex, tmp_path):
