@@ -343,7 +343,8 @@ def test_manager_death_does_not_end_detached_owner(tmp_path: Path, handles: list
         "import sys,json,time,os,psutil; from pathlib import Path; sys.path.insert(0,%r); "
         "Path(%r).write_text(json.dumps({'pid':os.getpid(),'create_time':psutil.Process().create_time()})); "
         "from llm_kit.jobs.supervisor import JobProcessSpec,start; "
-        "h=start(JobProcessSpec.from_dict(json.loads(%r))); Path(%r).write_text(json.dumps(h.to_dict())); time.sleep(60)"
+        "h=start(JobProcessSpec.from_dict(json.loads(%r))); out=Path(%r); part=out.with_suffix('.part'); "
+        "part.write_text(json.dumps(h.to_dict())); os.replace(part,out); time.sleep(60)"  # never seen half-written
     ) % (source_root, str(manager_file), json.dumps(value.to_dict()), str(handle_file))
     manager = subprocess.Popen([sys.executable, "-c", manager_code])
     try:
