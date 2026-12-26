@@ -242,24 +242,45 @@ const SPENT = /usage[ _]limit|quota[ _]exceeded|insufficient_quota/i;
 const BUSY = /\b429\b|too many requests|rate[ _]limit/i;
 const SIGNED_OUT = /\b401\b|unauthorized|sign in again/i;
 
+/**
+ * The log filter of a run: nothing but the line codex's tool router writes when a tool call fails. It holds the tool's
+ * own words (for the image service, its status and body), no header and no login.
+ */
+const TOOL_LOG = "off,codex_core::tools::router=error";
+
+/**
+ * The words of the tool calls that failed, from codex's log. The model calls the image tool from code and can lose the
+ * error (it has answered "undefined"), so what a failure is comes from here and not from what the model says.
+ */
+const toolErrors = (log: string): string[] =>
+  [...log.matchAll(/ ERROR codex_core::tools::router: error=(.*)/g)].map((line) => line[1]!.trim());
+
+/** An answer of the model that gives no reason: the word it was asked for, or what it prints for a lost error. */
+const NO_REASON = /^\W*(?:done|undefined)\W*$/i;
+
 const signedOut = (home: string, words: string): Response =>
   failure(401, "codex_login", `codex is not signed in with a ChatGPT subscription. ${signInWords(home)} ${words}`.trim());
 
-/** The answer for a run that made no picture, from what the run's own events said. */
-function noPicture(work: Work, events: readonly any[], code: number | null, stderr: string): Response {
+/** The answer for a run that made no picture, from what codex logged of its tool and what the run's own events said. */
+function noPicture(work: Work, events: readonly any[], log: string, code: number | null, stderr: string): Response {
   // The words of the failed turn come first: the message is cut, and earlier errors are of tries that codex made again.
   const faults = [
     ...events.flatMap((event) => event.type === "turn.failed" ? [event.error?.message] : []),
     ...events.flatMap((event) => event.type === "error" ? [event.message] : []),
   ];
-  const said = events.flatMap((event) => event.item?.type === "agent_message" ? [event.item.text] : []);
+  const said = events.flatMap((event) => event.item?.type === "agent_message" && !NO_REASON.test(event.item.text) ? [event.item.text] : []);
+  // "image generation failed: ..." is what the image service answered. Other words of the tool can hold a path the model
+  // took from the prompt, so they are shown and decide nothing.
+  const failed = toolErrors(log);
+  const service = failed.filter((error) => error.startsWith("image generation "));
+  const told = service.length ? service : failed.length ? faults : [...faults, ...said];
   // An answer can quote the prompt, and the words of the prompt decide nothing. Only a prompt that holds such words is
   // taken out: a short one is also a part of other words.
   const { prompt } = work.job;
-  const all = [...faults, ...said].join(" ");
+  const all = told.join(" ");
   const quotable = [DECLINED, SPENT, BUSY, SIGNED_OUT].some((pattern) => pattern.test(prompt));
   const words = (quotable ? all.split(prompt).join(" ") : all).replace(/\s+/g, " ").trim();
-  const shown = words.slice(0, 600);
+  const shown = (service.length || !failed.length ? words : failed.join(" ")).slice(0, 600);
   if (DECLINED.test(words)) {
     const sentence = "Your request was rejected by the safety system.";
     const at = words.search(/your request was rejected by the safety system/i);
@@ -269,7 +290,7 @@ function noPicture(work: Work, events: readonly any[], code: number | null, stde
   if (BUSY.test(words)) return failure(429, "rate_limit_exceeded", `too many requests on the Codex subscription: ${shown}`);
   if (SIGNED_OUT.test(words)) return signedOut(work.login.home, shown);
   return failure(502, "codex_failed",
-    `codex made no picture (exit ${code}): ${shown || stderr.replace(/\s+/g, " ").trim().slice(-300) || "it gave no reason"}`);
+    `codex made no picture (exit ${code}): ${shown || stderr.replace(/\s+/g, " ").trim().slice(-300) || "codex gave no reason"}`);
 }
 
 /** The first picture in a run's folder. */
@@ -289,6 +310,7 @@ async function makePicture(work: Work): Promise<Response> {
   // The real path, which is what the system's sandbox compares.
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "llm-kit-codex-")));
   const stdout: string[] = [];
+  const log: string[] = [];
   const forget = atExit(() => {
     for (const folder of [root, threadFolder(home, eventsOf(stdout))]) if (folder) rmSync(folder, { recursive: true, force: true });
   });
@@ -307,11 +329,12 @@ async function makePicture(work: Work): Promise<Response> {
       files.push(path.join(root, `picture-${i + 1}.${type === "jpeg" ? "jpg" : type}`));
       await writeFile(files[i]!, data);
     }
-    const ended = await run(program, execArgs(work, root, files), { cwd, env, signal: stop, stdout, input: request(job, files.length, joined) });
+    const ended = await run(program, execArgs(work, root, files),
+      { cwd, env: { ...env, RUST_LOG: TOOL_LOG }, signal: stop, stdout, log, input: request(job, files.length, joined) });
     stop.throwIfAborted();
     const events = eventsOf(stdout);
     const made = await firstPicture(threadFolder(home, events));
-    if (!made) return noPicture(work, events, ended.code, ended.stderr);
+    if (!made) return noPicture(work, events, log.join(""), ended.code, ended.stderr);
     const image = await fit(made, job.size, job.format);
     return Response.json({
       created: Math.floor(Date.now() / 1000), data: [{ b64_json: image.toString("base64") }], usage: { cost: 0 }, not_applied: job.notApplied,

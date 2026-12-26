@@ -152,6 +152,10 @@ Options: `executable` (else `LLM_KIT_CODEX_EXECUTABLE`, else `codex` on PATH, el
 | 502 | `codex_failed` | Any other failure. |
 | 504 | `codex_timeout` | The time limit. |
 
+The code of a failed image call comes from what the image tool answered, which Codex logs, and not from what its model
+says of it: that model can lose a tool's error and answer only `undefined`. So each run has Codex log its failed tool
+calls, and nothing else, to its stderr (`RUST_LOG`); the line holds the image service's status and body.
+
 To keep refusals of this route in the reply cache, add `CODEX_IMAGES_URL` to the cache's `hosts`.
 
 Codex runs in an empty temporary folder, with its shell tool, web search, apps, plugins, sub-agents and skills turned

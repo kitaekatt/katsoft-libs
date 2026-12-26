@@ -192,7 +192,8 @@ export interface Ended {
 }
 
 /**
- * Runs `program` with `input` on stdin until it has ended, and appends its stdout to `stdout` as it comes. An abort
+ * Runs `program` with `input` on stdin until it has ended, and appends its stdout to `stdout` as it comes, and all of
+ * its stderr to `log` when one is given. An abort
  * ends its whole process tree at once; the promise still resolves only when the program has ended.
  */
 export function run(program: Program, args: readonly string[], options: {
@@ -200,9 +201,10 @@ export function run(program: Program, args: readonly string[], options: {
   readonly env: NodeJS.ProcessEnv;
   readonly signal: AbortSignal;
   readonly stdout: string[];
+  readonly log?: string[];
   readonly input?: string;
 }): Promise<Ended> {
-  const { cwd, env, signal, stdout, input = "" } = options;
+  const { cwd, env, signal, stdout, log, input = "" } = options;
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
     const child = spawn(program.file, [...program.args, ...args], { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
@@ -216,7 +218,7 @@ export function run(program: Program, args: readonly string[], options: {
       live.delete(child);
     };
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout.push(chunk); });
-    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-600); });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-600); log?.push(chunk); });
     // Codex can end before it has read its input: its exit code and its words tell why.
     child.stdin.on("error", () => {});
     child.on("error", (error) => { done(); reject(error); });

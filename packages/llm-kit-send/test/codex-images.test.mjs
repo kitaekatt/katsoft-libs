@@ -179,7 +179,7 @@ test("a decline, a spent limit, too many requests, a lost login and every other 
     ["rate", 429, "rate_limit_exceeded", /429 Too Many Requests/],
     ["tool-rate", 429, "rate_limit_exceeded", /rate_limit_exceeded/],
     ["expired", 401, "codex_login", /codex login/],
-    ["nothing", 502, "codex_failed", /no picture.*done/],
+    ["nothing", 502, "codex_failed", /no picture \(exit 0\): codex gave no reason$/],
     ["crash", 502, "codex_failed", /exit 2.*the disk is full/],
     ["bad-thread", 502, "codex_failed", /no picture/],
   ]) {
@@ -190,6 +190,27 @@ test("a decline, a spent limit, too many requests, a lost login and every other 
   }
   assert.deepEqual(m.home.threads(), [OTHER_THREAD]);
   for (const call of m.home.calls()) assert.equal(existsSync(dirname(call.cwd)), false);
+});
+
+test("the code of a failed tool call comes from the tool's words, whatever the model makes of them", async (t) => {
+  const m = machine(t);
+  const fetchImpl = route(m);
+  for (const [mode, status, code, words] of [
+    ["swallowed-declined", 400, "moderation_blocked", /^Your request was rejected by the safety system.*safety_violations=\[sexual\]/s],
+    ["swallowed-rate", 429, "rate_limit_exceeded", /rate_limit_exceeded/],
+    ["swallowed-quota", 429, "codex_quota", /usage_limit_reached/],
+    ["swallowed-expired", 401, "codex_login", /codex login.*401 Unauthorized/s],
+    ["swallowed-broken", 502, "codex_failed", /500 Internal Server Error.*The server had an error/],
+    ["retold-wrongly", 429, "rate_limit_exceeded", /rate_limit_exceeded/],
+    ["unreadable", 502, "codex_failed", /unable to read referenced image at .*Operation not permitted/],
+    ["undefined", 502, "codex_failed", /no picture \(exit 0\): codex gave no reason$/],
+  ]) {
+    m.home.mode(mode);
+    const answer = await post(fetchImpl, { prompt: "p" });
+    assert.deepEqual([answer.status, answer.error.code], [status, code], mode);
+    assert.match(answer.error.message, words, mode);
+    assert.doesNotMatch(answer.error.message, /undefined|can.t help/, mode);
+  }
 });
 
 test("a thread id that is not a plain id names no folder to read or remove", async (t) => {

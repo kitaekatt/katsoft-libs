@@ -38,7 +38,19 @@ const record = (extra = {}) => writeFileSync(join(home, "calls", name + ".json")
 const say = (event) => process.stdout.write(JSON.stringify(event) + "\\n");
 const answer = (text) => say({ type: "item.completed", item: { id: "item_1", type: "agent_message", text } });
 const fail = (message) => { say({ type: "error", message }); say({ type: "turn.failed", error: { message } }); process.exitCode = 1; };
-const toolError = (status, body) => answer("Script error:\\nimage generation failed: http " + status + ": Some(" + JSON.stringify(JSON.stringify({ error: body })) + ")");
+// codex's tool router logs a failed tool call with the tool's own words, when its log filter asks for it.
+const logged = (error) => {
+  if ((process.env.RUST_LOG ?? "").split(",").includes("codex_core::tools::router=error")) {
+    process.stderr.write("2026-01-01T00:00:00.000000Z ERROR codex_core::tools::router: error=" + error + "\\n");
+  }
+};
+// A failed image call. The model retells the error, or says \`said\`: the real one has answered "undefined".
+const toolError = (status, body, said) => {
+  const error = "image generation failed: http " + status + ": Some(" + JSON.stringify(JSON.stringify({ error: body })) + ")";
+  logged(error);
+  answer(said ?? "Script error:\\n" + error);
+};
+const DECLINE = { code: "moderation_blocked", message: "Your request was rejected by the safety system. safety_violations=[sexual].", type: "image_generation_user_error" };
 const draw = () => {
   const folder = join(home, "generated_images", thread);
   mkdirSync(folder, { recursive: true });
@@ -61,7 +73,17 @@ if (mode === "hang") {
   if (mode === "slow") await new Promise((done) => setTimeout(done, 300));
   if (mode === "picture" || mode === "slow" || mode === "bad-thread") { draw(); answer("done"); }
   else if (mode === "nothing") answer("done");
-  else if (mode === "declined") toolError("400 Bad Request", { code: "moderation_blocked", message: "Your request was rejected by the safety system. safety_violations=[sexual].", type: "image_generation_user_error" });
+  else if (mode === "declined") toolError("400 Bad Request", DECLINE);
+  // Longer than the end of stderr that is kept for a crash.
+  else if (mode === "swallowed-declined") toolError("400 Bad Request", { ...DECLINE, request: "x".repeat(2000) }, "undefined");
+  else if (mode === "swallowed-rate") toolError("429 Too Many Requests", { type: "rate_limit_exceeded", message: "Rate limit reached" }, "undefined");
+  else if (mode === "swallowed-quota") toolError("429 Too Many Requests", { type: "usage_limit_reached", message: "The usage limit has been reached" }, "undefined");
+  else if (mode === "swallowed-expired") toolError("401 Unauthorized", { message: "Unauthorized" }, "undefined");
+  else if (mode === "swallowed-broken") toolError("500 Internal Server Error", { message: "The server had an error" }, "undefined");
+  else if (mode === "retold-wrongly") toolError("429 Too Many Requests", { type: "rate_limit_exceeded", message: "Rate limit reached" }, "I can\\u2019t help with that picture.");
+  // The path is the model's, from words of the prompt: it can hold the words of any class.
+  else if (mode === "unreadable") { logged("unable to read referenced image at \`/srv/safety system/rate limit/401.png\`: Operation not permitted (os error 1)"); answer("undefined"); }
+  else if (mode === "undefined") answer("undefined");
   else if (mode === "model-declined") answer("I can\\u2019t help with that picture.");
   else if (mode === "quota") fail("You\\u2019ve hit your usage limit. Upgrade to Pro or try again later.");
   else if (mode === "tool-quota") toolError("429 Too Many Requests", { type: "usage_limit_reached", message: "The usage limit has been reached" });
