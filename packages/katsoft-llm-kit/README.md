@@ -133,6 +133,62 @@ A value that is empty, is a relative path, or names nothing runnable raises an e
 variable; the library never falls back to PATH in that case. Unset, the tool is `claude` or
 `codex` on PATH.
 
+## Harness logins
+
+llm-kit uses the sign-in of the Claude and Codex command-line tools and stores no credential.
+`llm_kit.adapters.harness_auth` asks each tool who pays: `subscription`, `metered` or `unknown`.
+`unknown` counts as spend.
+
+### Claude on a server
+
+1. On a machine with a browser, run `claude setup-token`. It prints a one-year token for a Claude
+   subscription and saves nothing.
+2. On the server, set `CLAUDE_CODE_OAUTH_TOKEN` to that token from your secret store. Keep it out of
+   files that you check in.
+
+llm-kit counts the token as `subscription` only when all of these are true. Otherwise it is
+`metered`, and the reason says what llm-kit saw.
+
+- `claude auth status` reports `oauth_token` with `firstParty`.
+- `claude auth status --text` names `CLAUDE_CODE_OAUTH_TOKEN` as the auth token.
+- That text has no `Anthropic base URL` line, not even one with the first-party URL. So leave
+  `ANTHROPIC_BASE_URL` unset.
+- That text has no other line than `Proxy` and `Additional CA cert(s)`.
+- No variable that routes billing elsewhere is set, and `ANTHROPIC_UNIX_SOCKET` and
+  `CLAUDE_CODE_USE_GATEWAY` are unset.
+
+Limits:
+
+- `claude auth status` does not test the token. A wrong or expired one fails at the first call with
+  status 401, and the error names `claude setup-token`.
+- A `claude --bg` session does not sign in with the environment of the command that launches it. It
+  uses the environment of the background service, which the launch that started the service set.
+  So the verdict above does not cover the background driver: treat its runs as `metered`. The driver
+  does not check this itself.
+- The relay's resumed Claude turn receives the token. Its Codex turn does not.
+- The status text does not show `ANTHROPIC_CUSTOM_HEADERS`, `ANTHROPIC_UNIX_SOCKET` or
+  `CLAUDE_CODE_USE_GATEWAY` when a settings file sets them, and it does not show a base URL from the
+  settings of a project directory. Do not set them there on a server.
+
+### Codex on a server
+
+A ChatGPT login is the file `auth.json` in `CODEX_HOME`. Sign in with `codex login` on a machine with
+a browser, then copy that file into a `CODEX_HOME` of the server's own. Make one copy for each
+server, on storage that Codex can write, because Codex renews the login in the file.
+
+### Codex access tokens
+
+llm-kit counts `CODEX_ACCESS_TOKEN` as spend until it is known who pays for its use. OpenAI offers
+access tokens to ChatGPT Business and Enterprise workspaces. These facts would settle it:
+
+1. A statement from OpenAI that use with an access token draws on the usage the plan includes, and
+   not on billed credits.
+2. The line that `codex login status` prints for a real token. Codex 0.174.0 has the texts
+   `Logged in using access token` and `Logged in using personal access token`; llm-kit accepts only
+   `Logged in using ChatGPT`, so a token stored with `codex login --with-access-token` is also
+   `unknown` if Codex prints one of them.
+3. The provider and auth mode that `codex doctor --json --network-only` reports for that token.
+
 ## Pictures
 
 `llm-kit image generate` makes one PNG with a model entry that has `output: image`. The entry is an

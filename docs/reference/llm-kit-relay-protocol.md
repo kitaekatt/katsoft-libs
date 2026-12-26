@@ -1389,7 +1389,8 @@ that lost its lease stops its run's processes and writes nothing.
   --permission-mode default`, the prompt (the same two header lines, then
   the body, so the prompt never starts with the body) on stdin, cwd = the
   transcript's cwd, `CLAUDECODE` and `CLAUDE_CODE_*` removed from the
-  environment. Answered only when the run's `init` event names the same
+  environment, except the sign-in token `CLAUDE_CODE_OAUTH_TOKEN` (the Codex
+  run does not get it). Answered only when the run's `init` event names the same
   session id, cwd and permission mode (otherwise the child is killed and the
   message declined `config_mismatch`) and a later `result` event of that
   session has `is_error: false` and a non-empty `result`; a non-zero exit, a

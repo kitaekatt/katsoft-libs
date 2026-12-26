@@ -35,10 +35,11 @@ the turn interrupted by C2; the message is declined. Judged by the
 Claude. ``claude -p --resume <id> --output-format stream-json --verbose
 --permission-mode <mode>`` (``default`` only, relay.yaml), the prompt on stdin,
 cwd = the transcript's cwd, ``CLAUDECODE`` and ``CLAUDE_CODE_*`` removed from
-the environment. Success needs an ``init`` event whose ``session_id``, cwd and
-``permissionMode`` equal the request (otherwise the child is killed at once
-and the message declined ``config_mismatch``) and, after it, a ``result``
-event of the same session with ``is_error`` false and a non-empty ``result``.
+the environment, except ``CLAUDE_CODE_OAUTH_TOKEN``. Success needs an ``init``
+event whose ``session_id``, cwd and ``permissionMode`` equal the request
+(otherwise the child is killed at once and the message declined
+``config_mismatch``) and, after it, a ``result`` event of the same session with
+``is_error`` false and a non-empty ``result``.
 Measured with Claude Code 2.1.317 on 2026-11-13 (plan-codex H16): ``-p
 --resume`` keeps the session id, and its ``init`` event names ``cwd`` and
 ``permissionMode``. Nothing answers a permission prompt: in ``-p`` with mode
@@ -85,6 +86,9 @@ from llm_kit.relay.mailbox import LeaseLost, Mailbox
 
 #: The environment variable that tags a resume child with its lease id.
 LEASE_ENV = "LLM_KIT_RESUME_LEASE"
+#: The one ``CLAUDE_CODE_*`` name the Claude child keeps: the sign-in of a machine that uses
+#: ``claude setup-token``. The others describe the session the relay was started from.
+CLAUDE_SIGN_IN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
 DEFAULT_LEASE_S = 90.0
 DEFAULT_RENEW_S = 30.0
 #: Seconds between SIGTERM and SIGKILL when a child group is stopped.
@@ -114,12 +118,15 @@ def new_relay_instance() -> str:
     return "rin_" + secrets.token_hex(8)
 
 
-def child_env(tag: str, base: Optional[Mapping[str, str]] = None) -> dict[str, str]:
+def child_env(
+    tag: str, base: Optional[Mapping[str, str]] = None, *, keep: tuple[str, ...] = (),
+) -> dict[str, str]:
     """The child's environment: ``base`` (default: this process's) without ``CLAUDECODE`` and
     ``CLAUDE_CODE_*``, plus the run's immutable process tag. Built by the one definition of the
-    Claude child environment, :func:`llm_kit.adapters.claude_env._claude_child_env`; the Codex
-    app-server child of a resumed turn gets the same environment."""
-    return _claude_child_env(base, remove_prefixes=("CLAUDE_CODE_",), extra={LEASE_ENV: tag})
+    Claude child environment, :func:`llm_kit.adapters.claude_env._claude_child_env`. ``keep``
+    names ``CLAUDE_CODE_*`` variables that stay: the Claude child keeps
+    :data:`CLAUDE_SIGN_IN_ENV`, the Codex app-server child keeps none."""
+    return _claude_child_env(base, remove_prefixes=("CLAUDE_CODE_",), keep=keep, extra={LEASE_ENV: tag})
 
 
 # --------------------------------------------------------------------------
@@ -581,7 +588,7 @@ class ResumeRunner:
         # system prompt (the prompt goes on stdin), so nothing moves to a file.
         check_batch_shim_argv(argv)
         proc = subprocess.Popen(
-            argv, cwd=job.cwd, env=child_env(job.tag),
+            argv, cwd=job.cwd, env=child_env(job.tag, keep=(CLAUDE_SIGN_IN_ENV,)),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace", start_new_session=True,
         )

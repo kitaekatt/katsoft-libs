@@ -53,6 +53,7 @@ def _claude_child_env(
     base: Optional[Mapping[str, str]] = None,
     *,
     remove_prefixes: tuple[str, ...] = (),
+    keep: tuple[str, ...] = (),
     extra: Optional[Mapping[str, str]] = None,
 ) -> dict[str, str]:
     """The environment of a ``claude`` child process: the one definition.
@@ -78,19 +79,24 @@ def _claude_child_env(
     Removals each path adds (each one predates this function and is kept
     unchanged):
 
-    - the relay's resumed turn: every ``CLAUDE_CODE_*`` name (``remove_prefixes``).
+    - the relay's resumed turn: every ``CLAUDE_CODE_*`` name (``remove_prefixes``),
+      except that its Claude child keeps the long-lived sign-in token
+      ``CLAUDE_CODE_OAUTH_TOKEN`` (``keep``).
 
     Args:
         base: the parent environment; ``None`` reads ``os.environ`` at the call.
             It is not modified.
         remove_prefixes: further name prefixes to remove, for a path that
             removed them before this definition existed.
+        keep: names that ``remove_prefixes`` does not remove. It does not
+            bring back a name this function always removes.
         extra: the path's own variables (a process tag, a run's recorded
             overlay), set after the removals.
 
     Returns:
         A new ``dict``: ``base`` without ``CLAUDECODE`` and without any name
-        that starts with one of ``remove_prefixes``, updated with ``extra``.
+        that starts with one of ``remove_prefixes`` and is not in ``keep``,
+        updated with ``extra``.
 
     Raises:
         ValueError: ``extra`` names a variable this call removes.
@@ -99,10 +105,11 @@ def _claude_child_env(
     added = dict(extra or {})
     always = {env_name_key(name) for name in _ALWAYS_REMOVED}
     prefixes = tuple(env_name_key(prefix) for prefix in remove_prefixes)
+    kept = {env_name_key(name) for name in keep}
 
     def removed(name: str) -> bool:
         key = env_name_key(name)
-        return key in always or key.startswith(prefixes)  # startswith(()) is False
+        return key in always or (key.startswith(prefixes) and key not in kept)  # startswith(()) is False
 
     clash = sorted(name for name in added if removed(name))
     if clash:

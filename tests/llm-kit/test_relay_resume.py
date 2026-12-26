@@ -409,6 +409,36 @@ def test_a_claude_continue_is_answered_and_the_child_is_checked(world):
     assert call["prompt"].endswith("\n\n/direct send somewhere else")
 
 
+def test_a_claude_resume_keeps_the_long_lived_token_and_no_other_claude_code_variable(world, monkeypatch):
+    # A server signs in with `claude setup-token`'s token; without it the resumed turn has no sign-in.
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "made-up-token")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "9")  # no child inherits the descriptor
+    w = world()
+    message = w.direct(w.claude_idle())["message"]
+    assert w.finished(message["id"])["state"] == "answered"
+    [call] = w.claude_calls()
+    assert call["claude_code_vars"] == ["CLAUDE_CODE_OAUTH_TOKEN"]
+    assert call["claudecode"] is False
+
+
+def test_a_codex_resume_does_not_get_the_claude_token(world, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "made-up-token")
+    from llm_kit.relay import codex_appserver as C2
+
+    real, environments = C2.CodexAppServer, []
+
+    def recording(argv, **kwargs):
+        environments.append(kwargs["env"])
+        return real(argv, **kwargs)
+
+    monkeypatch.setattr(C2, "CodexAppServer", recording)
+    w = world()
+    message = w.hub(w.codex_idle())["message"]
+    assert w.finished(message["id"])["state"] == "answered"
+    [env] = environments
+    assert not any(name.startswith("CLAUDE_CODE_") for name in env)
+
+
 @pytest.mark.parametrize("mode", ["mismatch-cwd", "mismatch-mode", "mismatch-session"])
 def test_a_claude_init_mismatch_is_declined_and_the_child_killed(world, mode):
     w = world()

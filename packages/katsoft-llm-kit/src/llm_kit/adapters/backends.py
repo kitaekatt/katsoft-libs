@@ -700,6 +700,26 @@ def _claudx_plugin_args() -> list:
 _RETRYABLE_TRANSIENT_STATUSES = frozenset([500, 502, 503, 504])
 
 
+def _refused_token_hint(stdout: str, env: Mapping[str, str]) -> str:
+    """What to do about a refused sign-in when a long-lived token is set, else ``""``.
+
+    ``claude auth status`` calls a wrong or expired token "logged in", so the
+    first call is where it shows. The hint names the variable, never its value.
+    """
+    if not env.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        return ""
+    try:
+        data = json.loads(stdout)
+    except (TypeError, ValueError):
+        return ""
+    if not isinstance(data, dict) or data.get("api_error_status") != 401:
+        return ""
+    return (
+        " CLAUDE_CODE_OAUTH_TOKEN is set; if Claude Code signs in with it, it is wrong or "
+        "expired: make a new one with `claude setup-token`."
+    )
+
+
 def _envelope_transient_status(stdout: str) -> Optional[int]:
     """Return the ``api_error_status`` if stdout signals a retryable 5xx.
 
@@ -880,7 +900,7 @@ class ClaudeCliBackend:
         stdout, stderr, returncode = last_stdout, last_stderr, last_returncode
         if returncode != 0:
             raise RuntimeError(
-                f"claude -p failed (exit {returncode}):\n"
+                f"claude -p failed (exit {returncode}):{_refused_token_hint(stdout, child_env)}\n"
                 f"stderr: {stderr}\nstdout: {stdout}"
             )
 
@@ -922,7 +942,7 @@ class ClaudeCliBackend:
             # persistent failure. Keep the quote; keep the raise classifiable.
             raise RuntimeError(
                 f'claude -p hard-stop error ("api_error_status":{status}): '
-                f'{result_body or "unknown"}'
+                f'{result_body or "unknown"}{_refused_token_hint(stdout, child_env)}'
             )
         if data.get("is_error"):
             raise RuntimeError(
