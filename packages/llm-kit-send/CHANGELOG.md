@@ -22,7 +22,7 @@ Quality bar for the pieces above:
 3. Tests for each public function: pass. `test/codex-speed.test.mjs` (the exact prompt, the trust, no picture without the hook's word, the early end, the checks that are asked once, the model and tier), with the earlier `test/codex-*.test.mjs` files and the stand-in codex program, no network.
 4. No client names, prompts or data: pass.
 5. Examples run without a client app: pass: `npm run check-pack`.
-6. JSON Schema for each file format: pass. The files between the run and its hook live in the run's own folder and are removed with it; they are not a format of the package.
+6. JSON Schema for each file format: pass. No file format is added: the run and its hook pass the prompt and the call's id as plain text in the run's own folder, which is removed with it.
 7. Gate before adoption: pass. Lines 1 to 6 and 8 pass.
 8. Security properties are tested: pass. Only this package's hook is trusted and no trust is bypassed, no picture without the hook's word, the prompt on no command line (`test/codex-speed.test.mjs`); no hook of the user's home or of a project runs, even a trusted one, and a failing hook blocks the tool (`test/real-codex.test.mjs` with codex 0.174.0).
 

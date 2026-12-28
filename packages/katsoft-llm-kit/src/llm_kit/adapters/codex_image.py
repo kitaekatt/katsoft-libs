@@ -327,11 +327,14 @@ def _hook_trust(home: Path, version: str, cwd: Path, env: dict[str, str], comman
 
 
 def _proof(folder: Path) -> Optional[str]:
-    """What the hook saw after the tool: the call that ran with the exact prompt, ``changed`` for another, or None."""
-    if (folder / "changed.json").exists():
+    """What the hook saw after the tool: the id of the call that ran with the exact prompt, ``changed`` for another, or None.
+
+    The id is the text of the file. An empty id names no call.
+    """
+    if (folder / "changed").exists():
         return "changed"
-    exact = folder / "exact.json"
-    return json.loads(exact.read_text(encoding="utf-8"))["call"] if exact.exists() else None
+    exact = folder / "exact"
+    return (exact.read_text(encoding="utf-8") or None) if exact.exists() else None
 
 
 def _events(stdout: str) -> list[dict[str, Any]]:
@@ -368,7 +371,7 @@ def _pictures(folder: Optional[Path]) -> list[Path]:
 
 def _picture_of(folder: Optional[Path], call: str) -> Optional[Path]:
     """The picture of one image tool call, which codex names by the call's id with other marks as ``_``."""
-    stem = re.sub(r"[^A-Za-z0-9_-]", "_", call) or "generated_image"
+    stem = re.sub(r"[^A-Za-z0-9_-]", "_", call)
     return next((path for path in _pictures(folder) if path.stem == stem), None)
 
 

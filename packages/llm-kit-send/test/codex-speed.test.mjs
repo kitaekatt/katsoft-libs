@@ -60,13 +60,14 @@ test("only this package's hook is trusted, and nothing turns the trust of other 
 test("without the hook's word that the exact prompt went in, no picture is returned", async (t) => {
   const m = machine(t);
   const fetchImpl = route(m);
-  // codex that runs no hook, and codex that runs it but drops what it says: each draws the placeholder.
-  for (const mode of ["unhooked", "deaf"]) {
+  // codex that runs no hook, and codex that runs it but drops what it says: each draws the placeholder. A call with an
+  // empty id or none proves nothing about any picture.
+  for (const mode of ["unhooked", "deaf", "empty-id", "no-id"]) {
     m.home.mode(mode);
     const answer = await post(fetchImpl);
     assert.deepEqual([answer.status, answer.error.code, answer.data], [502, "codex_failed", undefined], mode);
     assert.match(answer.error.message, /hook.*not used/, mode);
-    assert.equal(m.home.calls().at(-1).tool.prompt, "PROMPT", mode);
+    assert.equal(m.home.calls().at(-1).tool.prompt === "PROMPT", ["unhooked", "deaf"].includes(mode), mode);
   }
   assert.deepEqual(m.home.threads(), [OTHER_THREAD], "the pictures of those runs are removed");
 });

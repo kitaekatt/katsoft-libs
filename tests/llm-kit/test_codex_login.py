@@ -384,7 +384,7 @@ STARTS = """\
         (folder / "exec-1.png").write_bytes(b"made-up picture")
         hook = os.environ.get("LLM_KIT_CODEX_HOOK_DIR")
         if hook:  # a picture run: what the package's hook leaves after the image tool
-            pathlib.Path(hook, "exact.json").write_text(json.dumps({"call": "exec-1"}))
+            pathlib.Path(hook, "exact").write_text("exec-1")
         print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "done"}}))
     elif args[0] == "app-server" and any(arg.startswith("hooks.PreToolUse=") for arg in args):
         command = json.loads(next(arg for arg in args if arg.startswith("hooks.PreToolUse=")).split("command=")[1]

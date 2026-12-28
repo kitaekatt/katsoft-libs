@@ -20,8 +20,8 @@ if (call.hook_event_name === "PreToolUse") {
   // Codex runs this after the tool has saved its picture, with the input the tool really had. Written whole, then
   // renamed: the package reads it while codex runs.
   const part = path.join(folder, `part-${process.pid}`);
-  writeFileSync(part, JSON.stringify({ call: call.tool_use_id }));
-  renameSync(part, path.join(folder, call.tool_input?.prompt === prompt ? "exact.json" : "changed.json"));
+  writeFileSync(part, call.tool_use_id);
+  renameSync(part, path.join(folder, call.tool_input?.prompt === prompt ? "exact" : "changed"));
 } else {
   throw new Error(`unknown hook event ${call.hook_event_name}`);
 }

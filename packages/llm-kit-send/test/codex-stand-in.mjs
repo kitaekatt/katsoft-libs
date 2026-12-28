@@ -137,7 +137,8 @@ const runHook = async (event, call) => {
   return { block: hook.block, status, stdout, stderr };
 };
 // The image tool: the model writes one word as the prompt, as it was told. "deaf" codex drops what the first hook says,
-// "unhooked" runs no hook.
+// "unhooked" runs no hook. "empty-id" and "no-id" tell the second hook an empty call id or none, and name the picture as
+// codex names one of an empty id.
 const tool = async () => {
   const id = "exec-" + randomUUID() + ":0";
   let input = { prompt: "PROMPT", ...(images.length ? { num_last_images_to_include: images.length } : {}) };
@@ -148,9 +149,10 @@ const tool = async () => {
   }
   if (before?.status === 0 && mode !== "deaf") input = JSON.parse(before.stdout).hookSpecificOutput.updatedInput;
   record({ tool: input });
-  draw(id);
+  const told = mode === "empty-id" ? "" : mode === "no-id" ? undefined : id;
+  draw(told === id ? id : "generated_image");
   // A real answer holds the whole picture.
-  if (mode !== "unhooked") await runHook("PostToolUse", { tool_input: input, tool_use_id: id, tool_response: "x".repeat(2_000_000) });
+  if (mode !== "unhooked") await runHook("PostToolUse", { tool_input: input, tool_use_id: told, tool_response: "x".repeat(2_000_000) });
 };
 record();
 say({ type: "thread.started", thread_id: thread });
@@ -166,7 +168,7 @@ if (mode === "hang") {
   setInterval(() => {}, 1000);
 } else {
   if (mode === "slow") await new Promise((done) => setTimeout(done, 300));
-  if (["picture", "slow", "bad-thread", "deaf", "unhooked"].includes(mode)) { await tool(); answer("done"); }
+  if (["picture", "slow", "bad-thread", "deaf", "unhooked", "empty-id", "no-id"].includes(mode)) { await tool(); answer("done"); }
   // Codex goes on after its picture, for the model's last word, with a process of its own.
   else if (mode === "lingers") {
     // The process is there and recorded before the picture: codex can be ended from the moment the hook has seen it.

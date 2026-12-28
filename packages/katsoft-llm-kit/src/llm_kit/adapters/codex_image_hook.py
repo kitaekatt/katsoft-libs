@@ -28,8 +28,8 @@ def main() -> None:
         # Codex runs this after the tool has saved its picture, with the input the tool really had. Written whole, then
         # renamed: the run is watched for it.
         part = folder / f"part-{os.getpid()}"
-        part.write_text(json.dumps({"call": call["tool_use_id"]}), encoding="utf-8")
-        part.replace(folder / ("exact.json" if call["tool_input"].get("prompt") == prompt else "changed.json"))
+        part.write_text(call["tool_use_id"], encoding="utf-8")
+        part.replace(folder / ("exact" if call["tool_input"].get("prompt") == prompt else "changed"))
     else:
         raise ValueError(f"unknown hook event {event!r}")
 

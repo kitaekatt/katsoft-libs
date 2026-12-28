@@ -110,7 +110,7 @@ def image_tool():
         if plan.get("changed"):
             given = {**given, "prompt": given["prompt"] + " and a second kite"}
         done = run_hook(known["PostToolUse"], "PostToolUse", tool_input=given, tool_response={"image": "x" * 2000000})
-        assert not done.returncode, done.stderr
+        assert not done.returncode or plan["call"] is None, done.stderr
 
 if args[:2] == ["login", "status"]:
     sys.stderr.write(plan["login"])
@@ -392,7 +392,11 @@ def test_codex_is_asked_for_the_hashes_once_in_a_process(codex, tmp_path):
     assert len(codex.runs("app-server")) == 1 and len(codex.runs()) == 2
 
 
-@pytest.mark.parametrize("plan", [{"unhooked": True}, {"changed": True}])
+@pytest.mark.parametrize("plan", [
+    {"unhooked": True}, {"changed": True},
+    # A call with an empty id or none proves nothing, also beside the picture codex names so for an empty id.
+    {"call": "", "file": "generated_image.png"}, {"call": None, "file": "generated_image.png"},
+])
 def test_a_picture_that_the_hook_did_not_see_made_from_the_exact_prompt_is_not_used(codex, tmp_path, capsys, plan):
     codex.set(**plan)
     assert generate(tmp_path / "kite.png") == 1

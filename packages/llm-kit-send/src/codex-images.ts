@@ -377,7 +377,7 @@ const pictureFiles = (folder: string | null): string[] => (folder && existsSync(
 
 /** The picture of one image tool call, which codex names by the call's id with other marks as `_`. */
 function pictureOf(folder: string | null, call: string): string | null {
-  const stem = call.replace(/[^A-Za-z0-9_-]/g, "_") || "generated_image";
+  const stem = call.replace(/[^A-Za-z0-9_-]/g, "_");
   return pictureFiles(folder).find((file) => path.parse(file).name === stem) ?? null;
 }
 
@@ -388,12 +388,13 @@ async function readPictureFile(folder: string, name: string): Promise<Picture> {
 
 /**
  * What the hook saw after the image tool: the call that ran with the exact prompt, `changed` when one ran with another,
- * or null. The files are renamed into place, so each is whole.
+ * or null. Each is a file that holds the call's id as text, renamed into place, so it is whole. An empty id names no call.
  */
 function proofOf(folder: string): { readonly call: string } | "changed" | null {
-  if (existsSync(path.join(folder, "changed.json"))) return "changed";
-  const exact = path.join(folder, "exact.json");
-  return existsSync(exact) ? JSON.parse(readFileSync(exact, "utf8")) : null;
+  if (existsSync(path.join(folder, "changed"))) return "changed";
+  const exact = path.join(folder, "exact");
+  const call = existsSync(exact) ? readFileSync(exact, "utf8") : "";
+  return call ? { call } : null;
 }
 
 /** How often a run is looked at for the hook's word. */
