@@ -154,7 +154,8 @@ test("the models of a home are asked from codex, so a newer sol is taken with no
 
 test("the hook's command is quoted for the shell codex uses on each system", () => {
   assert.equal(hookCommand("/opt/a b/node", "/srv/it's/hook.js", "linux"), "'/opt/a b/node' '/srv/it'\\''s/hook.js'");
-  assert.equal(hookCommand("C:\\Program Files\\nodejs\\node.exe", "C:\\a & b\\hook.js", "win32"),
-    '"C:\\Program Files\\nodejs\\node.exe" "C:\\a & b\\hook.js"');
+  // PowerShell: each word single-quoted, with every mark that would end it doubled.
+  assert.equal(hookCommand("C:\\Program Files\\nodejs\\node.exe", "C:\\o'brien\u2019s $HOME & (x)\\hook.js", "win32"),
+    "& 'C:\\Program Files\\nodejs\\node.exe' 'C:\\o''brien\u2019\u2019s $HOME & (x)\\hook.js'");
   assert.equal(hookCommand(), hookCommand(), "one command for every run, so its hash is asked once");
 });

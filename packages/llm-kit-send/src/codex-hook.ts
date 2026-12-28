@@ -13,9 +13,11 @@ const call = JSON.parse(await text(process.stdin));
 const prompt = readFileSync(path.join(folder, "prompt.txt"), "utf8");
 
 if (call.hook_event_name === "PreToolUse") {
-  process.stdout.write(JSON.stringify({
+  const answer = JSON.stringify({
     hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: { ...call.tool_input, prompt } },
-  }));
+  });
+  // ASCII only: PowerShell, which runs the hook on Windows, can read a program's output in the console's code page.
+  process.stdout.write(answer.replace(/[\u007f-\uffff]/g, (mark) => `\\u${mark.charCodeAt(0).toString(16).padStart(4, "0")}`));
 } else if (call.hook_event_name === "PostToolUse") {
   // Codex runs this after the tool has saved its picture, with the input the tool really had. Written whole, then
   // renamed: the package reads it while codex runs.

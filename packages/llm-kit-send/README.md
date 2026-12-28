@@ -192,8 +192,9 @@ word adds nothing.
 - Hooks that an administrator manages (the system's, a device profile's, managed requirements) run as they always do. A
   managed requirement that forbids this hook means no picture.
 - The hook is this package's `dist/codex-hook.js`, run with the Node that runs your process; a bundle must keep that
-  file beside the others. It reads and writes only the run's own folder. Codex starts it in a login shell (`/bin/sh -l`,
-  `cmd` on Windows), and a profile that prints on stdout there fails the run.
+  file beside the others. It reads and writes only the run's own folder.
+- Codex starts a hook in a shell: PowerShell without a profile on Windows, and your account's shell on macOS and Linux
+  (`zsh -c`, `bash -c`). Text that a startup file of that shell prints (`~/.zshenv` for zsh) fails the run.
 
 ### What a run can read
 

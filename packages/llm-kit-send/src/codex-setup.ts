@@ -13,13 +13,20 @@ const FAMILY = "sol";
 const REMEMBERED_MS = 3_600_000;
 
 /**
- * The hook's command as codex gives it to a shell (`sh -lc`, on Windows `cmd /C`): node and the script, quoted. It is
- * the same for every run, so codex's hash of the hook is asked once; the run's folder goes in the environment.
+ * The hook's command as codex gives it to a shell: node and the script, quoted. On Windows codex runs a hook with
+ * PowerShell (`-NoProfile -Command`), where `&` runs a quoted path; elsewhere with the account's shell (`zsh -c`,
+ * `bash -c`). It is the same for every run, so codex's hash of the hook is asked once; the run's folder goes in the
+ * environment.
  */
 export function hookCommand(node: string = process.execPath,
   script: string = fileURLToPath(new URL("./codex-hook.js", import.meta.url)), platform: NodeJS.Platform = process.platform): string {
-  const quote = platform === "win32" ? (word: string) => `"${word}"` : (word: string) => `'${word.replaceAll("'", `'\\''`)}'`;
-  return `${quote(node)} ${quote(script)}`;
+  if (platform === "win32") {
+    // PowerShell takes a single-quoted word as it is, and ends it at any of these marks unless the mark is doubled.
+    const word = (text: string) => `'${text.replace(/['\u2018\u2019\u201a\u201b]/g, "$&$&")}'`;
+    return `& ${word(node)} ${word(script)}`;
+  }
+  const word = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
+  return `${word(node)} ${word(script)}`;
 }
 
 /**

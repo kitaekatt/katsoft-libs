@@ -148,9 +148,6 @@ def make_picture(
     ``LLM_KIT_CODEX_EXECUTABLE``.
     """
     env = codex_environment(os.environ)
-    if os.name != "nt":
-        # codex gives a hook to the shell this names, as a login shell: the plain one, whatever the user's is.
-        env["SHELL"] = "/bin/sh"
     home = codex_catalog.codex_home(env)
     resolved = resolve_in_snapshot(
         codex_catalog.read_codex_catalog(cwd, env=env, runner=_checked_run), entry_id=entry.id,
@@ -192,7 +189,7 @@ def make_picture(
                 _, stderr, returncode = run_cli_streaming(
                     argv, _request(exact, len(attached)), work, log_prefix="[codex image]",
                     timeout_s=timeout, label="codex exec", hard_stop_markers=(), stdout_lines=lines,
-                    env={**env, "RUST_LOG": _TOOL_LOG, _HOOK_FOLDER: str(hook)}, stop_when=ready,
+                    env={**env, "RUST_LOG": _TOOL_LOG, _HOOK_FOLDER: str(hook)}, stop_when=ready, exact_stdin=True,
                 )
             except AgentTimeoutError as exc:
                 raise CodexImageError(f"codex made no picture within {timeout:g} seconds") from exc
@@ -264,13 +261,19 @@ def _toml(text: str) -> str:
 
 
 def _hook_command(python: str = sys.executable, script: Path = _HOOK_SCRIPT, windows: bool = os.name == "nt") -> str:
-    """The hook's command as codex gives it to a shell (``sh -lc``, on Windows ``cmd /C``).
+    """The hook's command as codex gives it to a shell.
 
-    It is the same for every run, so codex's hash of the hook is asked once; the
-    run's folder goes in the environment.
+    On Windows codex runs a hook with PowerShell (``-NoProfile -Command``), where
+    ``&`` runs a quoted path; elsewhere with the account's shell (``zsh -c``,
+    ``bash -c``). It is the same for every run, so codex's hash of the hook is
+    asked once; the run's folder goes in the environment.
     """
     if windows:
-        return f'"{python}" -I "{script}"'
+        # PowerShell takes a single-quoted word as it is, and ends it at any of these marks unless the mark is doubled.
+        def word(text: str) -> str:
+            return "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", text) + "'"
+
+        return f"& {word(python)} -I {word(str(script))}"
     return f"{shlex.quote(python)} -I {shlex.quote(str(script))}"
 
 

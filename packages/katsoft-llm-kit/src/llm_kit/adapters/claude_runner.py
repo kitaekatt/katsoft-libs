@@ -165,6 +165,7 @@ def run_cli_streaming(
     stdout_lines: list[str] | None = None,
     keep_stdin: bool = False,
     stop_when: Callable[[], bool] | None = None,
+    exact_stdin: bool = False,
 ) -> tuple[str, str, int]:
     """Run a prompt-on-stdin CLI with streamed stderr and a per-call timeout.
 
@@ -204,6 +205,9 @@ def run_cli_streaming(
     the kill). ``keep_stdin=True`` leaves stdin open after ``request``, for a
     program that answers on it and stops at its end; such a run ends through
     ``stop_when`` or the timeout.
+
+    On Windows each line break of ``request`` reaches the program as CR LF.
+    ``exact_stdin=True`` sends ``request`` as it is.
     """
     proc = subprocess.Popen(
         cmd,
@@ -247,6 +251,8 @@ def run_cli_streaming(
         stdout_thread.start()
 
         try:
+            if exact_stdin:
+                proc.stdin.reconfigure(newline="")
             proc.stdin.write(request)
             if keep_stdin:
                 proc.stdin.flush()

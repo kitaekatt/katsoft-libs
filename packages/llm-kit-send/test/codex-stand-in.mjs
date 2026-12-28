@@ -26,7 +26,7 @@ export const MODELS = [
 
 const PROGRAM = `#!/usr/bin/env node
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
@@ -126,8 +126,11 @@ const draw = (id = "exec-" + randomUUID()) => {
 const runHook = async (event, call) => {
   const hook = hooks.find((entry) => entry.event === event);
   if (!hook || !trusted(hook) || !settings.includes("features.hooks=true")) return null;
+  // As codex 0.174.0 does: PowerShell on Windows, which gets these lines after the command; a shell's -c elsewhere.
+  const shell = process.platform === "win32" && spawnSync("where", ["pwsh"]).status === 0 ? "pwsh" : "powershell";
   const child = process.platform === "win32"
-    ? spawn(process.env.COMSPEC ?? "cmd.exe", ["/d", "/s", "/c", '"' + hook.command + '"'], { windowsVerbatimArguments: true })
+    ? spawn(shell, ["-NoProfile", "-Command",
+      hook.command + "\\nif ($?) { exit 0 }\\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\\nexit 1"])
     : spawn("/bin/sh", ["-c", hook.command]);
   let stdout = "", stderr = "";
   child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });

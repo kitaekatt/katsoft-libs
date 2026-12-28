@@ -270,8 +270,11 @@ its picture, a `PostToolUse` hook says which prompt it had, and Codex is ended a
 A picture is written only when the hook saw the tool run with the exact prompt; otherwise the command
 fails, and never keeps a picture made from the one word. The package trusts its own hook for its own
 run, by the hash that `codex app-server` reports for it. It bypasses no trust and writes nothing to the
-Codex configuration. Codex starts the hook in a login shell (`/bin/sh -l`, `cmd` on Windows), with the
-Python that runs llm-kit; a profile that prints on stdout there fails the run.
+Codex configuration.
+
+The hook runs with the Python that runs llm-kit. Codex starts it in a shell: PowerShell without a
+profile on Windows, and your account's shell on macOS and Linux (`zsh -c`, `bash -c`). Text that a
+startup file of that shell prints (`~/.zshenv` for zsh) fails the run.
 
 An image entry is never used for text: completions and pipelines refuse it, `models describe` reports
 it as `unroutable`, and it is never a review seat.

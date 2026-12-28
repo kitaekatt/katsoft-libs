@@ -71,8 +71,9 @@ jobs:
       - name: Pack, install the tarball in a new directory, run the examples, check the types
         run: npm run check-pack
   llm-kit-send-real-codex:
-    # The real codex, with a stand-in model service and a made-up login, holds a run's read limit. In the container job,
-    # Docker's default limits apply, as on many servers.
+    # The real codex, with a stand-in model service and a made-up login, holds a run's read limit and runs the picture
+    # hook of @katsoft/llm-kit-send and of katsoft-llm-kit. In the container job, Docker's default limits apply, as on many
+    # servers.
     strategy:
       fail-fast: false
       matrix:
@@ -105,6 +106,16 @@ jobs:
       - run: npm install -g @openai/codex@0.174.0
       - run: npm ci
       - run: npm run test:real-codex
+        env:
+          LLM_KIT_REAL_CODEX: codex
+      - uses: astral-sh/setup-uv@v5
+        if: ${{ !cancelled() }}
+        with:
+          python-version: "3.12"
+      - name: Run the picture hook of katsoft-llm-kit with the real codex
+        if: ${{ !cancelled() }}
+        working-directory: .
+        run: uv run --extra dev pytest -q -n 0 tests/llm-kit/test_codex_image_real.py
         env:
           LLM_KIT_REAL_CODEX: codex
   llm-kit-passes:

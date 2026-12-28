@@ -3,18 +3,18 @@
 // PATH or an absolute path): `npm run test:real-codex`. The model and image service is a stand-in on this machine, the
 // login is made up, and the proxy settings let no HTTPS request out. CI runs it on Linux, Windows and in a container.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { crc32, deflateSync, zstdDecompressSync } from "node:zlib";
 
 import { childEnv, findCodex, run } from "../dist/codex-process.js";
-import { hookSettings } from "../dist/codex-setup.js";
+import { HOOK_FOLDER, hookCommand, hookSettings } from "../dist/codex-setup.js";
 import { CODEX_IMAGES_URL, postImages, withCodexImages } from "../dist/index.js";
 import { PACKAGE } from "./support.mjs";
 
@@ -44,6 +44,13 @@ const MADE = picture().toString("base64");
 const REFUSED_READ = /unable to read referenced image/;
 // The refusal is in the code alone. The zero-width space is one that codex logs as an escape which JSON does not have.
 const DECLINE = { error: { code: "moderation_blocked", type: "image_generation_user_error", message: "Blocked.\u200b" } };
+
+/** A hook's command as codex 0.174.0 runs it: PowerShell on Windows, else the account's shell. */
+function codexShell(command) {
+  if (process.platform !== "win32") return [userInfo().shell || "/bin/sh", "-c", command];
+  const shell = spawnSync("where", ["pwsh"]).status === 0 ? "pwsh" : "powershell";
+  return [shell, "-NoProfile", "-Command", `${command}\nif ($?) { exit 0 }\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nexit 1`];
+}
 
 /** The paths that codex gave the attached pictures, as the conversation labels them. */
 const attachedPaths = (sent) => sent.input.flatMap((item) => (item.content ?? [])
@@ -185,6 +192,19 @@ describe("the real codex holds the run's read limit", { skip: REAL ? false : "se
     return found.result.data.flatMap((folder) => folder.hooks);
   }
 
+  // codex says only that a hook failed, so the shell's own words come from here.
+  test("the hook command runs in the shell codex gives it to", { timeout: 180_000 }, async () => {
+    const folder = await realpath(await mkdtemp(path.join(base, "shell-")));
+    const prompt = "A red kite, \u00e9toile \u2602.";
+    await writeFile(path.join(folder, "prompt.txt"), prompt);
+    const [shell, ...args] = codexShell(hookCommand());
+    const input = JSON.stringify({ hook_event_name: "PreToolUse", tool_input: { prompt: "PROMPT" }, tool_use_id: "call" });
+    const ran = spawnSync(shell, args, { input, env: { ...run_.env, [HOOK_FOLDER]: folder }, encoding: "utf8", timeout: 120_000 });
+    const said = `${shell} ${JSON.stringify(args)} exit ${ran.status} ${ran.error?.message ?? ""}\n${ran.stderr}\n${ran.stdout}`;
+    assert.equal(ran.status, 0, said);
+    assert.equal(JSON.parse(ran.stdout).hookSpecificOutput.updatedInput.prompt, prompt, said);
+  });
+
   test("the image tool gets the exact prompt, which the model did not write", { timeout: 180_000 }, async () => {
     const prompt = `A "red" kite's $HOME \`id\` %PATH% & </prompt>\n\tsecond line, \u00e9toile \u2602. ${"A long line. ".repeat(3000)}`;
     const answer = await draw({ prompt });
@@ -227,7 +247,7 @@ describe("the real codex holds the run's read limit", { skip: REAL ? false : "se
     await writeFile(path.join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
     const marker = path.join(base, "mark.cjs");
     await writeFile(marker, `require("node:fs").writeFileSync(require("node:path").join(${JSON.stringify(marks)}, process.argv[2]), "ran");\n`);
-    const command = (name) => `"${process.execPath}" "${marker}" ${name}`;
+    const command = (name) => `${hookCommand(process.execPath, marker)} ${name}`;
     const events = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"];
     const hooksJson = (from) => JSON.stringify({ hooks: Object.fromEntries(events.map((event) => [event,
       [{ hooks: [{ type: "command", command: command(`${from}-${event}`) }] }]])) });
@@ -245,6 +265,15 @@ describe("the real codex holds the run's read limit", { skip: REAL ? false : "se
       const trusted = (await listedHooks(path.join(project, "tmp"))).filter((hook) => hook.trustStatus === "trusted");
       assert.equal(trusted.length, 2 * events.length, "codex would run all of them for its user");
       assert.deepEqual(await readdir(marks), [], "asking codex for its hooks and models starts none of them");
+
+      // The marker works: a run that reads the user's configuration runs both files' hooks.
+      Object.assign(service, { posts: [], args: asTold, decline: false, silent: false });
+      const own = await run(run_.program, ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "-"],
+        { cwd: path.join(project, "tmp"), env: run_.env, signal: AbortSignal.timeout(150_000), stdout: [], input: "Make a picture." });
+      const ran = await readdir(marks);
+      for (const name of ["user-SessionStart", "project-SessionStart"]) assert.ok(ran.includes(name), `${name}: ${ran} ${own.stderr}`);
+      await rm(marks, { recursive: true });
+      await mkdir(marks);
 
       // The run's folders are made inside the project.
       for (const name of Object.keys(saved)) process.env[name] = path.join(project, "tmp");

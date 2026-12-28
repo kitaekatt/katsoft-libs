@@ -49,11 +49,11 @@ SRC = Path(__file__).resolve().parents[2] / "packages/katsoft-llm-kit/src"
 posix_only = pytest.mark.skipif(os.name == "nt", reason="Windows ends a process without running its handlers")
 
 FAKE = HOLD + '''
-import hashlib, json, os, pathlib, re, subprocess, sys, time
+import hashlib, json, os, pathlib, re, shutil, subprocess, sys, time
 here = pathlib.Path(__file__).parent
 plan = json.loads((here / "plan.json").read_text())
 args = sys.argv[1:]
-stdin = sys.stdin.read() if args[0] == "exec" else ""
+stdin = sys.stdin.buffer.read().decode("utf-8") if args[0] == "exec" else ""  # as codex reads it, line breaks too
 with (here / "calls.jsonl").open("a") as log:
     log.write(json.dumps({"argv": args, "stdin": stdin, "cwd": os.getcwd(),
                           "rust_log": os.environ.get("RUST_LOG")}) + "\\n")
@@ -80,9 +80,12 @@ def trusted(hook):
     return (hook["key"], hook["hash"]) in [(json.loads(key), json.loads(value)) for key, value in pairs]
 
 def run_hook(hook, event, **more):
-    shell = [os.environ.get("COMSPEC", "cmd.exe"), "/C"] if os.name == "nt" else [os.environ["SHELL"], "-lc"]
+    # As codex 0.174.0 does: PowerShell on Windows, which gets these lines after the command; a shell's -c elsewhere.
+    command = ["/bin/sh", "-c", hook["command"]]
+    if os.name == "nt":
+        command = [shutil.which("pwsh") or "powershell", "-NoProfile", "-Command",
+                   hook["command"] + "\\nif ($?) { exit 0 }\\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\\nexit 1"]
     call = json.dumps({"hook_event_name": event, "tool_name": "image_gen__imagegen", "tool_use_id": plan["call"], **more})
-    command = '%s "%s"' % (" ".join(shell), hook["command"]) if os.name == "nt" else [*shell, hook["command"]]
     return subprocess.run(command, input=call.encode(), capture_output=True)
 
 def image_tool():
@@ -441,8 +444,9 @@ def test_the_service_tier_is_ultrafast_when_the_model_lists_it(codex, tmp_path, 
 def test_the_hook_command_is_quoted_for_the_shell_of_each_system():
     python, script = "/opt/my tools/it's/python", Path("/pkg dir/codex_image_hook.py")
     assert shlex.split(codex_image._hook_command(python, script, windows=False)) == [python, "-I", str(script)]
-    assert codex_image._hook_command("C:/Program Files/py.exe", script, windows=True) == (
-        f'"C:/Program Files/py.exe" -I "{script}"')
+    # PowerShell: each word single-quoted, with every mark that would end it doubled.
+    assert codex_image._hook_command("C:/o'brien\u2019s $HOME & (x)/py.exe", script, windows=True) == (
+        f"& 'C:/o''brien\u2019\u2019s $HOME & (x)/py.exe' -I '{script}'")
     # Settings reach a Windows batch launcher as they are, or the run is refused.
     for setting in codex_image._hook_settings('"C:/a&b/py.exe" -I "C:/100%/<h>.py"'):
         assert not re.search(r"[&|^<>%!\r\n]", setting)
