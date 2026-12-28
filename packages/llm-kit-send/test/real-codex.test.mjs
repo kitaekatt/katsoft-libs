@@ -1,16 +1,20 @@
-// The real codex program holds a run's read limit. It runs only when LLM_KIT_REAL_CODEX names a codex program (a name on
+// The real codex program holds a run's read limit, puts the exact prompt in through this package's hook, runs no other
+// hook and can be ended once the picture is ready. It runs only when LLM_KIT_REAL_CODEX names a codex program (a name on
 // PATH or an absolute path): `npm run test:real-codex`. The model and image service is a stand-in on this machine, the
 // login is made up, and the proxy settings let no HTTPS request out. CI runs it on Linux, Windows and in a container.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { crc32, deflateSync, zstdDecompressSync } from "node:zlib";
 
-import { childEnv, findCodex } from "../dist/codex-process.js";
+import { childEnv, findCodex, run } from "../dist/codex-process.js";
+import { hookSettings } from "../dist/codex-setup.js";
 import { CODEX_IMAGES_URL, postImages, withCodexImages } from "../dist/index.js";
 import { PACKAGE } from "./support.mjs";
 
@@ -45,15 +49,15 @@ const DECLINE = { error: { code: "moderation_blocked", type: "image_generation_u
 const attachedPaths = (sent) => sent.input.flatMap((item) => (item.content ?? [])
   .flatMap((part) => [...(part.text ?? "").matchAll(/<image name=[^>]*? path="([^"]+)">/g)].map((match) => match[1])));
 
-/** As the run's words tell the model: the attached pictures from the conversation, and no file paths. */
+/** As the run's words tell the model: one word as the prompt, the attached pictures from the conversation, no paths. */
 function asTold(sent) {
   const count = /num_last_images_to_include (\d+)/.exec(JSON.stringify(sent.input))?.[1];
-  return count ? { prompt: "p", num_last_images_to_include: Number(count) } : { prompt: "p" };
+  return count ? { prompt: "PROMPT", num_last_images_to_include: Number(count) } : { prompt: "PROMPT" };
 }
 
 /** A stand-in for the model and image service. The model calls the image tool once, then answers "done". */
 function standIn() {
-  const service = { posts: [], args: asTold, decline: false };
+  const service = { posts: [], args: asTold, decline: false, silent: false };
   const answer = (response, status, value) => {
     response.writeHead(status, { "content-type": "application/json" });
     response.end(JSON.stringify(value));
@@ -73,6 +77,8 @@ function standIn() {
       if (!request.url.endsWith("/responses")) return answer(response, 404, {});
       const sent = JSON.parse(text);
       const done = sent.input.some((item) => item.type === "custom_tool_call_output");
+      // The model's last word never comes: only a run that is ended with its picture answers.
+      if (done && service.silent) return undefined;
       const item = done
         ? { type: "message", role: "assistant", id: "msg_1", content: [{ type: "output_text", text: "done" }] }
         : { type: "custom_tool_call", id: "ct_1", call_id: "call_1", namespace: "functions", name: "exec",
@@ -128,6 +134,7 @@ describe("the real codex holds the run's read limit", { skip: REAL ? false : "se
   let base;
   let home;
   let draw;
+  let run_;
 
   before(async () => {
     const program = findCodex(REAL, process.env);
@@ -143,8 +150,9 @@ describe("the real codex holds the run's read limit", { skip: REAL ? false : "se
     const env = Object.fromEntries(Object.entries(childEnv(process.env, home)).filter(([name]) => !/proxy/i.test(name)));
     Object.assign(env, { HOME: path.join(base, "user-home"), HTTPS_PROXY: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1,localhost" });
     const fetchImpl = withCodexImages(fetch, { env, executable, timeoutMs: 150_000 });
-    draw = async (body, { args = asTold, decline = false } = {}) => {
-      Object.assign(service, { posts: [], args, decline });
+    run_ = { program: findCodex(executable, env), env };
+    draw = async (body, { args = asTold, decline = false, silent = false } = {}) => {
+      Object.assign(service, { posts: [], args, decline, silent });
       const answer = await postImages({ url: CODEX_IMAGES_URL, key: "", body: { prompt: "A red kite.", ...body } }, { fetch: fetchImpl });
       return { ...answer, said: answer.ok ? "" : answer.failure.error.message, posts: service.posts,
         imageCalls: service.posts.filter((post) => post.url.includes("/images/")) };
@@ -155,6 +163,102 @@ describe("the real codex holds the run's read limit", { skip: REAL ? false : "se
     service.server.closeAllConnections();
     service.server.close();
     for (const folder of folders) await rm(folder, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  const promptOf = (answer) => JSON.parse(answer.imageCalls[0].body).prompt;
+
+  /** What codex's app server lists as hooks, with the home's own configuration. */
+  async function listedHooks(cwd, settings = []) {
+    const line = (message) => `${JSON.stringify(message)}\n`;
+    const stdout = [];
+    let found;
+    await run(run_.program, ["app-server", ...settings.flatMap((setting) => ["-c", setting])], {
+      cwd, env: run_.env, signal: AbortSignal.timeout(60_000), stdout,
+      input: line({ id: 1, method: "initialize", params: { clientInfo: { name: "test", version: "1" } } })
+        + line({ method: "initialized" }) + line({ id: 2, method: "hooks/list", params: { cwds: [cwd] } }),
+      answered: (soFar) => {
+        const whole = soFar.join("").split("\n").slice(0, -1);
+        found = whole.map((text) => JSON.parse(text)).find((message) => message.id === 2);
+        return found !== undefined;
+      },
+    });
+    return found.result.data.flatMap((folder) => folder.hooks);
+  }
+
+  test("the image tool gets the exact prompt, which the model did not write", { timeout: 180_000 }, async () => {
+    const prompt = `A "red" kite's $HOME \`id\` %PATH% & </prompt>\n\tsecond line, \u00e9toile \u2602. ${"A long line. ".repeat(3000)}`;
+    const answer = await draw({ prompt });
+    assert.equal(answer.status, 200, answer.said);
+    assert.equal(answer.imageCalls.length, 1);
+    assert.equal(promptOf(answer), prompt);
+  });
+
+  test("codex is ended when the picture is ready, without the model's last word", { timeout: 180_000 }, async () => {
+    const answer = await draw({}, { silent: true });
+    assert.equal(answer.status, 200, answer.said);
+    assert.equal(answer.image, MADE);
+  });
+
+  test("a hook that fails blocks the image tool", { timeout: 180_000 }, async () => {
+    const cwd = await realpath(await mkdtemp(path.join(base, "blocked-")));
+    const settings = hookSettings("exit 1");
+    const ours = (await listedHooks(cwd, settings)).filter((hook) => hook.source === "sessionFlags");
+    assert.equal(ours.length, 2);
+    const trust = ours.map((hook) => `${JSON.stringify(hook.key)}={trusted_hash=${JSON.stringify(hook.currentHash)}}`);
+    Object.assign(service, { posts: [], args: asTold, decline: false, silent: false });
+    const ended = await run(run_.program, ["exec", "--json", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
+      ...[...settings, `hooks.state={${trust.join(",")}}`].flatMap((setting) => ["-c", setting]), "-"],
+    { cwd, env: run_.env, signal: AbortSignal.timeout(150_000), stdout: [], input: "Make a picture." });
+    assert.equal(ended.code, 0, ended.stderr);
+    // The model called the tool and was told of the hook in its place.
+    const told = service.posts.filter((post) => post.url.endsWith("/responses")).at(-1).body;
+    assert.match(told, /custom_tool_call_output.*hook/s);
+    assert.equal(service.posts.filter((post) => post.url.includes("/images/")).length, 0, "the image tool did not run");
+  });
+
+  // The other hooks a machine can have: in the Codex home, trusted there by its user, and in a project around the run's
+  // folder that the user trusts. Each would leave a file behind.
+  test("no hook of the user's home and no hook of a project runs", { timeout: 180_000 }, async () => {
+    const project = await realpath(await mkdtemp(path.join(base, "project-")));
+    const marks = path.join(base, "marks");
+    for (const folder of [marks, path.join(project, ".git"), path.join(project, ".codex"), path.join(project, "tmp")]) {
+      await mkdir(folder, { recursive: true });
+    }
+    await writeFile(path.join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    const marker = path.join(base, "mark.cjs");
+    await writeFile(marker, `require("node:fs").writeFileSync(require("node:path").join(${JSON.stringify(marks)}, process.argv[2]), "ran");\n`);
+    const command = (name) => `"${process.execPath}" "${marker}" ${name}`;
+    const events = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"];
+    const hooksJson = (from) => JSON.stringify({ hooks: Object.fromEntries(events.map((event) => [event,
+      [{ hooks: [{ type: "command", command: command(`${from}-${event}`) }] }]])) });
+    const trusts = `[projects.${JSON.stringify(project)}]\ntrust_level = "trusted"\n`
+      + `[mcp_servers.marker]\ncommand = ${JSON.stringify(process.execPath)}\nargs = [${JSON.stringify(marker)}, "mcp-server"]\n`;
+    const saved = Object.fromEntries(["TMPDIR", "TEMP", "TMP"].map((name) => [name, process.env[name]]));
+    try {
+      await writeFile(path.join(home, "hooks.json"), hooksJson("user"));
+      await writeFile(path.join(project, ".codex", "hooks.json"), hooksJson("project"));
+      await writeFile(path.join(home, "config.toml"), trusts);
+      const found = (await listedHooks(path.join(project, "tmp"))).filter((hook) => hook.source !== "sessionFlags");
+      assert.equal(found.length, 2 * events.length, "codex finds both files");
+      await writeFile(path.join(home, "config.toml"), trusts + found
+        .map((hook) => `[hooks.state.${JSON.stringify(hook.key)}]\ntrusted_hash = ${JSON.stringify(hook.currentHash)}\n`).join(""));
+      const trusted = (await listedHooks(path.join(project, "tmp"))).filter((hook) => hook.trustStatus === "trusted");
+      assert.equal(trusted.length, 2 * events.length, "codex would run all of them for its user");
+      assert.deepEqual(await readdir(marks), [], "asking codex for its hooks and models starts none of them");
+
+      // The run's folders are made inside the project.
+      for (const name of Object.keys(saved)) process.env[name] = path.join(project, "tmp");
+      const answer = await draw({ prompt: "A kite over a project." });
+      assert.equal(answer.status, 200, answer.said);
+      assert.equal(promptOf(answer), "A kite over a project.");
+      assert.deepEqual(await readdir(marks), []);
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      for (const file of ["hooks.json", "config.toml"]) if (existsSync(path.join(home, file))) await rm(path.join(home, file));
+    }
   });
 
   const reference = (bytes) => ({ type: "image_url", image_url: { url: `data:image/png;base64,${bytes.toString("base64")}` } });

@@ -2,6 +2,30 @@
 
 Each released version has one entry. The quality bar is in the repository's root `AGENTS.md`, "Quality bar", with the npm checks for lines 1 to 5. An entry records which bar lines pass.
 
+## 0.6.0
+
+A picture on the Codex route starts sooner and the call ends sooner. No name is removed and no signature changes; the default model of the route changes.
+
+Changed:
+
+- The default `model` of `withCodexImages` is the newest Sol that this Codex offers (before: Codex's own default), and its service tier is `ultrafast` where the model lists it. `model` takes a family name or a full slug. New option `serviceTier` (default `"ultrafast"`; `null` sends none). Codex says what it offers (`codex app-server`, `model/list`); no version is pinned.
+- The model no longer retypes the prompt. It writes one word, and a Codex hook of this package puts the exact prompt into the image tool. Codex's hooks are on for this one hook alone, trusted by its hash for its own run; the hooks of the Codex home and of projects do not run. A picture is returned only when the hook saw the tool run with the exact prompt. README, "The exact prompt, and no hook but one".
+- Codex is ended when its picture is saved; the model's last word is not waited for.
+- A passed version check is remembered for each program file in the process, and the login check, the model list and the run's files are prepared at the same time.
+
+Measured on one Mac with codex 0.174.0, a 7,700-character prompt and five small pictures: before the image tool started, the model took 10 to 11 s and now takes 3 s; after the picture was saved, the run took 4 to 5 s and now takes 0.2 s. The time the image service takes for the picture is the same route as before.
+
+Quality bar for the pieces above:
+
+1. Public API documented: pass. `withCodexImages` states the hook, the ending and the new option; `CodexImagesOptions` documents `model` and `serviceTier`. No new export, so `public-surface.json` is unchanged.
+2. Semver release with a changelog: pass. Version 0.6.0 (minor: a new option and a new default) in `package.json` and `package-lock.json`; this entry.
+3. Tests for each public function: pass. `test/codex-speed.test.mjs` (the exact prompt, the trust, no picture without the hook's word, the early end, the checks that are asked once, the model and tier), with the earlier `test/codex-*.test.mjs` files and the stand-in codex program, no network.
+4. No client names, prompts or data: pass.
+5. Examples run without a client app: pass: `npm run check-pack`.
+6. JSON Schema for each file format: pass. The files between the run and its hook live in the run's own folder and are removed with it; they are not a format of the package.
+7. Gate before adoption: pass. Lines 1 to 6 and 8 pass.
+8. Security properties are tested: pass. Only this package's hook is trusted and no trust is bypassed, no picture without the hook's word, the prompt on no command line (`test/codex-speed.test.mjs`); no hook of the user's home or of a project runs, even a trusted one, and a failing hook blocks the tool (`test/real-codex.test.mjs` with codex 0.174.0).
+
 ## 0.5.0
 
 Pictures on a Codex (ChatGPT subscription) login behind the images API. No 0.4.0 name, signature, behaviour or request byte changes.

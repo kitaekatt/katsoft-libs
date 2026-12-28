@@ -381,8 +381,20 @@ STARTS = """\
             pathlib.Path(args[args.index("-o") + 1]).write_text("done")
         folder = pathlib.Path(home, "generated_images", thread)
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "ig_1.png").write_bytes(b"made-up picture")
+        (folder / "exec-1.png").write_bytes(b"made-up picture")
+        hook = os.environ.get("LLM_KIT_CODEX_HOOK_DIR")
+        if hook:  # a picture run: what the package's hook leaves after the image tool
+            pathlib.Path(hook, "exact.json").write_text(json.dumps({"call": "exec-1"}))
         print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "done"}}))
+    elif args[0] == "app-server" and any(arg.startswith("hooks.PreToolUse=") for arg in args):
+        command = json.loads(next(arg for arg in args if arg.startswith("hooks.PreToolUse=")).split("command=")[1]
+                             .split(",timeout=")[0])
+        hooks = [{"key": event, "command": command, "source": "sessionFlags", "currentHash": "sha256:0"}
+                 for event in ("pre", "post")]
+        for line in sys.stdin:
+            request = json.loads(line)
+            if request.get("method") == "hooks/list":
+                print(json.dumps({"id": request["id"], "result": {"data": [{"hooks": hooks}]}}), flush=True)
     else:
         os.execv(sys.executable, [sys.executable, str(here / "app_server.py"), *args])
     """
@@ -442,6 +454,8 @@ def test_every_start_of_codex_and_opencode_is_kept_from_the_login_string(tmp_pat
     entry = load_endpoint_registry().entries["artist"]
     picture = codex_image.make_picture(entry, "a kite", width=64, height=64, references=[], timeout=60, cwd=tmp_path)
     assert picture.data == b"made-up picture"
+    # The picture route also asks the app server for its hook's hashes, in the login's home.
+    assert "app-server" in [record["argv"][0] for record in map(json.loads, log.read_text().splitlines())]
     check("exec")
     # 3. The app server: a new thread's channel (it inherits) and a resumed turn (an environment of its own).
     app = CodexAppServer([str(program), "app-server"], cwd=str(tmp_path))

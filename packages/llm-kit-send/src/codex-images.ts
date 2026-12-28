@@ -1,7 +1,9 @@
 // Pictures on a Codex (ChatGPT subscription) login, behind the images API: a fetch that answers a POST to
-// CODEX_IMAGES_URL with one `codex exec` run of Codex's image tool, in OpenRouter's answer shapes and at cost 0.
-import { existsSync, rmSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+// CODEX_IMAGES_URL with one `codex exec` run of Codex's image tool, in OpenRouter's answer shapes and at cost 0. The
+// model that calls the tool writes one word as its prompt, this package's hook puts the exact prompt in, and the run is
+// ended when the hook has seen the tool finish with it.
+import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -9,6 +11,8 @@ import { arrange, fit, loadSharp, MOST_PICTURES } from "./codex-fit.js";
 import type { Picture } from "./codex-fit.js";
 import { checkLogin, prepareHome, readLogin, signInWords } from "./codex-login.js";
 import type { Login } from "./codex-login.js";
+import { askCodex, chooseModel, HOOK_FOLDER, hookSettings } from "./codex-setup.js";
+import type { Setup } from "./codex-setup.js";
 import { atExit, checkVersion, childEnv, findCodex, run } from "./codex-process.js";
 import type { Program } from "./codex-process.js";
 import { BACKUP_KEY_FETCH } from "./reply-cache.js";
@@ -33,8 +37,12 @@ export interface CodexImagesOptions {
    * `LLM_KIT_CODEX_LOGIN`; read once, by {@link withCodexImages}. It is written into a folder of its own in the home,
    * which must be named. */
   readonly login?: string;
-  /** The Codex model that calls the image tool; Codex's own default when not given. */
+  /** The Codex model that calls the image tool: a family (`"sol"`), which gives the newest member this Codex offers, or a
+   * whole slug. `"sol"` when not given; Codex's own default when it offers no sol. */
   readonly model?: string;
+  /** The service tier of that model (default `"ultrafast"`); `null` sends none. A tier the model does not list is not
+   * sent. */
+  readonly serviceTier?: string | null;
   /** The reasoning effort of that model; `"low"` when not given. */
   readonly effort?: string;
   /** The most pictures made at once for one home in this process (default 3); the others wait in line. */
@@ -64,6 +72,7 @@ interface Work {
   readonly login: Login;
   readonly env: NodeJS.ProcessEnv;
   readonly model: string | undefined;
+  readonly serviceTier: string | null;
   readonly effort: string;
   readonly stop: AbortSignal;
 }
@@ -169,13 +178,8 @@ async function queued<T>(home: string, atOnce: number, stop: AbortSignal, work: 
 
 // MARK: - One picture
 
-/** The words for the Codex model. The image model sees only what is in `<prompt>` and the pictures. */
-function request(job: Job, pictures: number, joined: readonly number[]): string {
-  // The attached pictures are in the conversation, so the tool needs no file: its reads are limited, and in a container
-  // where codex's sandbox cannot start it can read none.
-  const attached = pictures
-    ? `, with the attached pictures as its reference pictures, all of them and in their order (num_last_images_to_include ${pictures}, no file paths),`
-    : "";
+/** The prompt the image tool gets: the shape, what the attached pictures are, and the caller's own words. */
+function toolPrompt(job: Job, joined: readonly number[]): string {
   let shape = "";
   if (job.size) {
     const { width, height, text } = job.size;
@@ -188,30 +192,46 @@ function request(job: Job, pictures: number, joined: readonly number[]): string 
     ? `Attached picture ${joined[0]} is a row of ${joined.length} separate reference pictures. From left to right they are Image ${joined.join(", Image ")}.\n`
     : "";
   const overlay = job.overlay ? "The last attached picture is an overlay: it marks the area of the first picture to change.\n" : "";
-  return `Call the image generation tool once${attached} and this exact prompt, word for word. Then answer "done". `
-    + `If the tool gives an error, answer with the exact words of the error.\n<prompt>${shape}${row}${overlay}${job.prompt}</prompt>`;
+  return `${shape}${row}${overlay}${job.prompt}`;
+}
+
+/**
+ * The words for the Codex model. It reads the prompt and the pictures, so it calls the tool as it should, but writes one
+ * word as the tool's prompt: the hook puts the exact prompt there, which saves the time of writing it again.
+ */
+function request(prompt: string, pictures: number): string {
+  // The attached pictures are in the conversation, so the tool needs no file: its reads are limited, and in a container
+  // where codex's sandbox cannot start it can read none.
+  const attached = pictures
+    ? `, with the attached pictures as its reference pictures, all of them and in their order (num_last_images_to_include ${pictures}, no file paths),`
+    : "";
+  return `Call the image generation tool once${attached}. The prompt is the text between the prompt tags. Do not write it `
+    + "again: give the one word PROMPT as the tool's prompt, and the application puts that exact text in its place before "
+    + `the tool runs. Then answer "done". If the tool gives an error, answer with the exact words of the error.\n<prompt>${prompt}</prompt>`;
 }
 
 /**
  * The arguments of one `codex exec`: no tool but the image tool that can be turned off, nothing of the user's, no saved
- * session. The image tool takes file paths and a prompt holds the words of an application's users, so a permission
- * profile (and no `-s` sandbox mode, which reads the whole disk) lets the run read `folder` and what codex itself needs,
- * write nothing and use no network.
+ * session, and no hook but this package's, which alone is trusted. The image tool takes file paths and a prompt holds
+ * the words of an application's users, so a permission profile (and no `-s` sandbox mode, which reads the whole disk)
+ * lets the run read `folder` and what codex itself needs, write nothing and use no network.
  */
-function execArgs(work: Work, folder: string, files: readonly string[]): string[] {
+function execArgs(work: Work, folder: string, files: readonly string[], setup: Setup): string[] {
+  const { model, tier } = chooseModel(setup.models, work.model, work.serviceTier);
   const settings = [
     'approval_policy="never"', 'model_provider="openai"', `model_reasoning_effort=${JSON.stringify(work.effort)}`,
     'web_search="disabled"', "features.shell_tool=false", "features.apps=false", "features.plugins=false",
-    "features.remote_plugin=false", "features.multi_agent=false", "features.hooks=false", "features.browser_use=false",
+    "features.remote_plugin=false", "features.multi_agent=false", "features.browser_use=false",
     "features.computer_use=false", "features.goals=false", "features.view_image=false", "features.shell_snapshot=false",
     "agents.enabled=false",
     "skills.include_instructions=false", "skills.bundled.enabled=false", "project_doc_max_bytes=0",
     'instructions="You only relay one request to the image tool."',
     'default_permissions="llm_kit"', `permissions.llm_kit.filesystem={":minimal"="read", ${JSON.stringify(folder)}="read"}`,
+    ...hookSettings(), setup.trust, ...(tier === null ? [] : [`service_tier=${JSON.stringify(tier)}`]),
   ];
   // `-i` takes every word up to the next option as a picture, so the pictures come first and an option follows them.
   return ["exec", ...files.flatMap((file) => ["-i", file]), "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules",
-    "--skip-git-repo-check", ...(work.model ? ["-m", work.model] : []),
+    "--skip-git-repo-check", ...(model === null ? [] : ["-m", model]),
     ...settings.flatMap((setting) => ["-c", setting]), "-"];
 }
 
@@ -351,16 +371,39 @@ function noPicture(work: Work, events: readonly any[], log: string, code: number
   return limited(codes, statuses) ?? limited(free, []) ?? noPictureAnswer();
 }
 
-/** The first picture in a run's folder. */
-async function firstPicture(folder: string | null): Promise<Picture | null> {
-  if (!folder || !existsSync(folder)) return null;
-  const name = (await readdir(folder)).filter((file) => /\.(png|jpe?g|webp)$/i.test(file)).sort()[0];
-  if (!name) return null;
+/** The pictures of a run's folder. */
+const pictureFiles = (folder: string | null): string[] => (folder && existsSync(folder)
+  ? readdirSync(folder).filter((file) => /\.(png|jpe?g|webp)$/i.test(file)).sort() : []);
+
+/** The picture of one image tool call, which codex names by the call's id with other marks as `_`. */
+function pictureOf(folder: string | null, call: string): string | null {
+  const stem = call.replace(/[^A-Za-z0-9_-]/g, "_") || "generated_image";
+  return pictureFiles(folder).find((file) => path.parse(file).name === stem) ?? null;
+}
+
+async function readPictureFile(folder: string, name: string): Promise<Picture> {
   const extension = path.extname(name).slice(1).toLowerCase();
   return { type: extension === "jpg" ? "jpeg" : extension, data: await readFile(path.join(folder, name)) };
 }
 
-/** Checks the login, runs codex once and reads the picture. It settles when codex has ended and its folders are gone. */
+/**
+ * What the hook saw after the image tool: the call that ran with the exact prompt, `changed` when one ran with another,
+ * or null. The files are renamed into place, so each is whole.
+ */
+function proofOf(folder: string): { readonly call: string } | "changed" | null {
+  if (existsSync(path.join(folder, "changed.json"))) return "changed";
+  const exact = path.join(folder, "exact.json");
+  return existsSync(exact) ? JSON.parse(readFileSync(exact, "utf8")) : null;
+}
+
+/** How often a run is looked at for the hook's word. */
+const LOOK_MS = 50;
+
+/**
+ * Checks the login, runs codex once and reads the picture. Codex is ended as soon as the hook has seen the tool finish
+ * with the exact prompt, because its model's last word adds nothing. It settles when codex has ended and its folders are
+ * gone.
+ */
 async function makePicture(work: Work): Promise<Response> {
   const { job, program, login, stop } = work;
   const { home } = login;
@@ -379,21 +422,56 @@ async function makePicture(work: Work): Promise<Response> {
     await prepareHome(login);
     const unusable = await checkVersion(program, cwd, env, stop);
     if (unusable !== null) return failure(401, "codex_login", unusable);
-    const refused = await checkLogin(program, login, cwd, env, stop);
-    if (refused !== null) return signedOut(home, refused);
-    const { pictures, joined } = await arrange(job.references, job.overlay);
+    // At once, and all ended before the folders go. The login's answer comes first, whatever the others say.
+    const [status, asked, arranged] = await Promise.allSettled([
+      checkLogin(program, login, cwd, env, stop),
+      askCodex(program, home, cwd, env, stop, login.imported !== null),
+      arrange(job.references, job.overlay),
+    ]);
+    stop.throwIfAborted();
+    if (status.status === "rejected") throw status.reason;
+    if (status.value !== null) return signedOut(home, status.value);
+    if (asked.status === "rejected") throw asked.reason;
+    if (arranged.status === "rejected") throw arranged.reason;
+    const { pictures, joined } = arranged.value;
     const files: string[] = [];
     for (const [i, { type, data }] of pictures.entries()) {
       files.push(path.join(root, `picture-${i + 1}.${type === "jpeg" ? "jpg" : type}`));
       await writeFile(files[i]!, data);
     }
-    const ended = await run(program, execArgs(work, root, files),
-      { cwd, env: { ...env, RUST_LOG: TOOL_LOG }, signal: stop, stdout, log, input: request(job, files.length, joined) });
+    const hook = path.join(root, "hook");
+    await mkdir(hook);
+    const prompt = toolPrompt(job, joined);
+    await writeFile(path.join(hook, "prompt.txt"), prompt);
+    const ready = new AbortController();
+    const look = setInterval(() => {
+      const proof = proofOf(hook);
+      // codex saves the picture before the tool ends; where it could not save, the run goes on to say so.
+      if (proof === "changed" || (proof && pictureOf(threadFolder(home, eventsOf(stdout)), proof.call))) ready.abort();
+    }, LOOK_MS);
+    let ended;
+    try {
+      ended = await run(program, execArgs(work, root, files, asked.value), {
+        cwd, env: { ...env, RUST_LOG: TOOL_LOG, [HOOK_FOLDER]: hook }, signal: AbortSignal.any([stop, ready.signal]),
+        stdout, log, input: request(prompt, files.length),
+      });
+    } finally {
+      clearInterval(look);
+    }
     stop.throwIfAborted();
     const events = eventsOf(stdout);
-    const made = await firstPicture(threadFolder(home, events));
-    if (!made) return noPicture(work, events, log.join(""), ended.code, ended.stderr);
-    const image = await fit(made, job.size, job.format);
+    const folder = threadFolder(home, events);
+    const proof = proofOf(hook);
+    const name = proof && proof !== "changed" ? pictureOf(folder, proof.call) : null;
+    if (!name) {
+      // Without the hook's word no picture is returned: the tool may have drawn the placeholder.
+      if (proof === "changed" || (!proof && pictureFiles(folder).length)) {
+        return failure(502, "codex_failed", "codex ran the image tool without this package's hook putting the exact "
+          + "prompt in, so its picture is not used");
+      }
+      return noPicture(work, events, log.join(""), ended.code, ended.stderr);
+    }
+    const image = await fit(await readPictureFile(folder!, name), job.size, job.format);
     return Response.json({
       created: Math.floor(Date.now() / 1000), data: [{ b64_json: image.toString("base64") }], usage: { cost: 0 }, not_applied: job.notApplied,
     });
@@ -427,7 +505,8 @@ async function answer(input: Parameters<typeof fetch>[0], init: RequestInit | un
     // A request that needs sharp fails before it uses any of the subscription.
     if (needsSharp(job)) await loadSharp();
     stop.throwIfAborted();
-    const work: Work = { job, program, login, env, model: options.model, effort: options.effort ?? "low", stop };
+    const serviceTier = options.serviceTier === undefined ? "ultrafast" : options.serviceTier;
+    const work: Work = { job, program, login, env, model: options.model, serviceTier, effort: options.effort ?? "low", stop };
     return await orAbort(queued(login.home, options.atOnce, stop, () => makePicture(work)), stop);
   } catch (error) {
     // The caller's own abort is thrown, as fetch throws it.
@@ -471,13 +550,18 @@ function orAbort<T>(work: Promise<T>, stop: AbortSignal): Promise<T> {
  * nothing and use no network, so words of the prompt cannot make the image tool read another file (checked on Linux, Windows and
  * macOS; README, "What a run can read").
  *
+ * The Codex model that calls the image tool is the newest sol this Codex offers, in its ultrafast service tier (the
+ * `model` and `serviceTier` options). It writes one word as the tool's prompt, and a hook of this package, which alone is
+ * trusted, puts the exact prompt in; no picture is returned unless the hook saw the tool run with that prompt. No hook of
+ * the user or of a project runs. Codex is ended as soon as the picture is saved.
+ *
  * The login is the one `codex login` put into the home, or an imported credential (the `login` option or
  * `LLM_KIT_CODEX_LOGIN`), which goes into `<home>/login-<hash of the credential>` before the first login check. A folder
  * that is there is used as it is. The credential reaches no child process, message or record; take it out of the
  * process's environment after this call. One process uses such a home at a time.
  *
  * @param next - The fetch for every other request.
- * @param options - The program, home, login, model, effort, places, time limit and environment.
+ * @param options - The program, home, login, model, service tier, effort, places, time limit and environment.
  * @returns The wrapped fetch. A POST to {@link CODEX_IMAGES_URL} rejects only with the reason of its abort signal; codex
  *   and every process below it are then ended. They are also ended when this process exits; no signal handler is
  *   installed.

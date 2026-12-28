@@ -36,7 +36,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 # One class object: the timeout type lives in the neutral halt module, so an
@@ -163,6 +163,8 @@ def run_cli_streaming(
     label: str = "claude -p",
     env: Mapping[str, str] | None = None,
     stdout_lines: list[str] | None = None,
+    keep_stdin: bool = False,
+    stop_when: Callable[[], bool] | None = None,
 ) -> tuple[str, str, int]:
     """Run a prompt-on-stdin CLI with streamed stderr and a per-call timeout.
 
@@ -195,6 +197,13 @@ def run_cli_streaming(
     turns that signal into an exception. A caller that must read the output of a
     run that an exception cut short passes ``stdout_lines``: each line of stdout
     is appended to it as it arrives.
+
+    A caller that needs no more of a run passes ``stop_when``: it is asked about
+    every 50 ms, and when it is true the subprocess and every process below it are
+    ended and the call returns as for any other end (the return code is that of
+    the kill). ``keep_stdin=True`` leaves stdin open after ``request``, for a
+    program that answers on it and stops at its end; such a run ends through
+    ``stop_when`` or the timeout.
     """
     proc = subprocess.Popen(
         cmd,
@@ -239,7 +248,10 @@ def run_cli_streaming(
 
         try:
             proc.stdin.write(request)
-            proc.stdin.close()
+            if keep_stdin:
+                proc.stdin.flush()
+            else:
+                proc.stdin.close()
         except BrokenPipeError:
             pass
 
@@ -261,10 +273,12 @@ def run_cli_streaming(
                 0.0,
             )
             try:
-                proc.wait(timeout=wait_s)
+                proc.wait(timeout=wait_s if stop_when is None else min(wait_s, 0.05))
                 break
             except subprocess.TimeoutExpired:
-                pass
+                if stop_when is not None and stop_when():
+                    _end_child(proc)
+                    break
             elapsed = time.monotonic() - start
             if elapsed > timeout_s:
                 _end_child(proc)
@@ -297,6 +311,11 @@ def run_cli_streaming(
         for reader in (stderr_thread, stdout_thread):
             if reader.is_alive():
                 reader.join(timeout=5)
+        if keep_stdin and not proc.stdin.closed:
+            try:
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
 
     if hard_stop_hit:
         raise RuntimeError(

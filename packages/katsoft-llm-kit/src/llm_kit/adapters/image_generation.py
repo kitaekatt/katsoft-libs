@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
-from llm_kit.adapters.codex_image import MOST_REFERENCES, CodexImageError, make_picture
+from llm_kit.adapters.codex_image import MOST_REFERENCES, SERVICE_TIER, CodexImageError, make_picture
 from llm_kit.registry.model_endpoints import HARNESS_KIND, EndpointEntry
 from llm_kit.registry.api_key import get_api_key
 from llm_kit.registry.model_family import ModelResolutionError
@@ -35,7 +35,7 @@ def generate_image(
     entry: EndpointEntry, prompt: str, output: Path, *, width: int = 1024,
     height: int = 1024, seed: int | None = None, timeout: float = 600,
     references: Sequence[Path] = (), cwd: Optional[Path] = None,
-    before_write: Callable[[], None] = lambda: None,
+    before_write: Callable[[], None] = lambda: None, service_tier: Optional[str] = SERVICE_TIER,
 ) -> dict[str, Any]:
     """Generate one PNG through an image endpoint and atomically write it.
 
@@ -49,7 +49,8 @@ def generate_image(
     tools read no file outside it but the system files codex needs;
     ``before_write`` is called once, when the picture is complete and about to
     move to ``output``. An exception before that move leaves ``output`` as it was
-    and no temporary file.
+    and no temporary file. ``service_tier`` is the Codex service tier of a Codex
+    run, sent when its model lists it (default ``ultrafast``; ``None`` sends none).
     Returns: metadata used by the CLI completion envelope. ``width`` and
     ``height`` are the size of the picture. A Codex run adds
     ``requested_width``, ``requested_height`` and the ``model`` it resolved:
@@ -71,7 +72,8 @@ def generate_image(
         raise ImageGenerationError("timeout must be positive")
     if entry.kind == HARNESS_KIND:
         return _generate_with_codex(entry, prompt, output, width=width, height=height, seed=seed, timeout=timeout,
-                                    references=references, cwd=cwd or Path.cwd(), before_write=before_write)
+                                    references=references, cwd=cwd or Path.cwd(), before_write=before_write,
+                                    service_tier=service_tier)
     if references:
         raise ImageGenerationError(f"endpoint {entry.id!r} takes no reference pictures; only a codex entry does")
     body: dict[str, Any] = {"model": entry.model, "prompt": prompt, "size": f"{width}x{height}", "n": 1}
@@ -118,6 +120,7 @@ def generate_image(
 def _generate_with_codex(
     entry: EndpointEntry, prompt: str, output: Path, *, width: int, height: int, seed: int | None,
     timeout: float, references: Sequence[Path], cwd: Path, before_write: Callable[[], None],
+    service_tier: Optional[str],
 ) -> dict[str, Any]:
     if seed is not None:
         raise ImageGenerationError(f"endpoint {entry.id!r} runs on codex, whose image tool takes no seed")
@@ -130,7 +133,7 @@ def _generate_with_codex(
     started = time.monotonic()
     try:
         png, model = make_picture(entry, prompt, width=width, height=height, references=attached,
-                                  timeout=timeout, cwd=cwd.resolve())
+                                  timeout=timeout, cwd=cwd.resolve(), service_tier=service_tier)
     except (CodexImageError, ModelResolutionError) as exc:
         raise ImageGenerationError(str(exc), declined=getattr(exc, "declined", None)) from exc
     actual = _png_size(png, "codex")

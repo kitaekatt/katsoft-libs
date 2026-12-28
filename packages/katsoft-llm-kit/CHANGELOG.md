@@ -2,6 +2,24 @@
 
 Each released version has one entry. The quality bar is in the repository's root `AGENTS.md`, "Quality bar". An entry records which bar lines pass for the pieces that version adds or changes.
 
+## 2.5.0
+
+A Codex picture starts sooner and the command ends sooner.
+
+- The model no longer retypes the prompt. It writes one word, and a Codex hook of this package puts the exact prompt into the image tool. Codex's hooks are on for this one hook alone, trusted by the hash that `codex app-server` reports, for its own run; the hooks of the Codex home and of projects do not run. A picture is written only when the hook saw the tool run with the exact prompt. README, "The exact prompt".
+- Codex is ended when its picture is saved; the model's last word is not waited for.
+- A picture run asks for the `ultrafast` service tier where the entry's model lists it. `generate_image()` takes a new optional `service_tier`, and `llm-kit image generate` a new `--service-tier`; `None` or `none` sends none. The entry still names the model.
+- `run_cli_streaming` takes two new optional parameters: `stop_when`, which ends the child and every process below it as soon as it is true, and `keep_stdin`, which leaves stdin open after the request.
+- Line 1: pass; `generate_image`, `run_cli_streaming` and the `image` command document the new parameters. No public name is added: `llm_kit.adapters.codex_image_hook` is the script of the hook.
+- Line 2: pass; package version is `2.5.0` (a minor release: new optional parameters and a new default) and this entry records the change.
+- Line 3: pass; `tests/llm-kit/test_codex_image_generation.py` calls the command and `generate_image()` against a stand-in program that runs the hooks as Codex does: the exact prompt, the trust, no picture without the hook's word, the early end, the service tier and the hook command of each system. `run_cli_streaming`'s new parameters are exercised through those calls.
+- Line 4: pass; the prompts and names are generic.
+- Line 5: pass; no example changes.
+- Line 6: pass; the files between the run and its hook live in the run's own folder and are removed with it; they are not a format of the package.
+- Line 7: pass; the Codex route is updated in place.
+- Line 8: pass; tests assert that only the package's hook is trusted and no trust is bypassed, that the prompt is on no command line, that a run the hook did not see with the exact prompt keeps no picture, and that the early end leaves no process. That codex runs no hook of the user's home or of a project, and that a failing hook blocks the tool, is checked with codex 0.174.0 by `test/real-codex.test.mjs` of `@katsoft/llm-kit-send`, which gives Codex the same settings.
+- Live Claude suite (`docs/reference/package-release.md` step 4, `adapters/` changed) on Claude Code 2.1.354: 10 passed.
+
 ## 2.4.0
 
 An application can now stop `llm-kit image generate` with a Codex entry, and can tell a refusal from a fault. A prompt can no longer make a picture run read a file of the user. A server can use a Claude or a Codex subscription from a credential in a variable (README, "Harness logins").

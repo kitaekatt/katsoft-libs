@@ -125,9 +125,17 @@ const picture = await postImages({ ...route, body }, { fetch: imagesFetch });
 ```
 
 Options: `executable` (else `LLM_KIT_CODEX_EXECUTABLE`, else `codex` on PATH, else the one of the Mac's ChatGPT app),
-`home` (else `CODEX_HOME`, else `~/.codex`), `login` (see the next section), `model` (else Codex's own default),
-`effort` (default `"low"`), `atOnce` (default 3 for each home in the process; the others wait), `timeoutMs` (default
-300000, the wait in line included) and `env`.
+`home` (else `CODEX_HOME`, else `~/.codex`), `login` (see the next section), `model`, `serviceTier`, `effort`
+(default `"low"`), `atOnce` (default 3 for each home in the process; the others wait), `timeoutMs` (default 300000, the
+wait in line included) and `env`.
+
+- `model` is the Codex model that hands the request to the image tool, not the image model. A family name (`"sol"`, the
+  default) is the newest model of that family that this Codex offers; a full slug (`"gpt-6.2-sol"`) is that model. With
+  no `model` option and no Sol on offer, Codex's own default runs.
+- `serviceTier` is that model's service tier: `"ultrafast"` by default, sent only when the model lists it. `null` sends
+  none. A faster tier can use more of the subscription's limit.
+- Codex itself says what it offers: the package asks `codex app-server`, which starts no model, once an hour in a
+  process.
 
 - The body is the images API's. `prompt`, `size` (`"WIDTHxHEIGHT"`), `output_format` (`png`, `jpeg`, `webp`),
   `input_references` and `markup` (pictures in data URLs) work. `n` may only be 1. Any other field is refused.
@@ -163,8 +171,29 @@ otherwise 502 with the tool's words: never a spent limit, too many requests or a
 To keep refusals of this route in the reply cache, add `CODEX_IMAGES_URL` to the cache's `hosts`.
 
 Codex runs in an empty temporary folder, with its shell tool, web search, apps, plugins, sub-agents and skills turned
-off, with no user configuration or project document, and it saves no session. It gets no key or token of your process.
-Only this run's picture folder is read, and it is removed.
+off, with no user configuration or project document and no hook but this package's, and it saves no session. It gets no
+key or token of your process. Only this run's picture folder is read, and it is removed.
+
+Codex always loads the global `AGENTS.md` of its home, and no setting turns that off; a server home with only a login
+has none.
+
+### The exact prompt, and no hook but one
+
+The model reads the whole prompt and the pictures, and writes one word in the prompt's place. A Codex `PreToolUse` hook
+of this package then gives the image tool the exact prompt, so nothing is retyped and nothing is changed. When the
+tool has saved its picture, a `PostToolUse` hook says which prompt it had, and Codex is ended at once: the model's last
+word adds nothing.
+
+- A picture is returned only when the hook saw the tool run with the exact prompt. Otherwise the answer is 502
+  `codex_failed`, never a picture made from the one word.
+- The package trusts its own hook for its own run, by the hash that Codex reports for it. It does not use
+  `--dangerously-bypass-hook-trust` and writes nothing to your Codex configuration. A hook of the Codex home or of a
+  project does not run, also one that you trusted.
+- Hooks that an administrator manages (the system's, a device profile's, managed requirements) run as they always do. A
+  managed requirement that forbids this hook means no picture.
+- The hook is this package's `dist/codex-hook.js`, run with the Node that runs your process; a bundle must keep that
+  file beside the others. It reads and writes only the run's own folder. Codex starts it in a login shell (`/bin/sh -l`,
+  `cmd` on Windows), and a profile that prints on stdout there fails the run.
 
 ### What a run can read
 

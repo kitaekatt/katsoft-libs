@@ -1,9 +1,11 @@
 """``llm-kit image generate`` on a Codex harness entry (``output: image``).
 
 The tests run a fake ``codex`` program: it answers ``login status``, ``doctor``,
-``--version``, ``debug models`` and ``exec`` as the CLI does, writes its picture
-where Codex writes one (``$CODEX_HOME/generated_images/<thread id>/``), and logs
-each call. No network, login or quota is needed.
+``--version``, ``debug models``, ``app-server`` (``hooks/list``) and ``exec`` as
+the CLI does. In a run it runs the trusted hooks around its image tool, which
+gets one word as its prompt from the model, writes its picture where Codex writes
+one (``$CODEX_HOME/generated_images/<thread id>/<call id>.png``), and logs each
+call. No network, login or quota is needed.
 
 Run: ``uv run --extra dev pytest tests/llm-kit/test_codex_image_generation.py``.
 """
@@ -11,6 +13,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
 import signal
 import struct
 import subprocess
@@ -21,6 +25,7 @@ from pathlib import Path
 import pytest
 
 import codex_catalog_fixture as fx
+from llm_kit.adapters import codex_image
 from llm_kit.adapters.codex_command import build_codex_exec_argv
 from llm_kit.adapters.harness_auth import clear_codex_auth_cache
 from llm_kit.adapters.image_generation import ImageGenerationError, generate_image
@@ -35,6 +40,8 @@ from test_image_generation import _png
 from test_runner_stops_processes import HOLD, assert_ended, end_leftovers, held
 
 THREAD = "01a169d7-9be6-7a73-acdc-e42674bb0079"
+#: The id of the one image tool call of a fake run, and the name Codex gives its picture.
+CALL, PICTURE = "exec-0f4c:0", "exec-0f4c_0.png"
 DECLINE = "Your request was rejected by the safety system. safety_violations=[violence]."
 SENTENCE = "Your request was rejected by the safety system."
 SIGN_IN = "codex is not signed in with a ChatGPT subscription. Sign in on this machine"
@@ -42,7 +49,7 @@ SRC = Path(__file__).resolve().parents[2] / "packages/katsoft-llm-kit/src"
 posix_only = pytest.mark.skipif(os.name == "nt", reason="Windows ends a process without running its handlers")
 
 FAKE = HOLD + '''
-import json, os, pathlib, sys, time
+import hashlib, json, os, pathlib, re, subprocess, sys, time
 here = pathlib.Path(__file__).parent
 plan = json.loads((here / "plan.json").read_text())
 args = sys.argv[1:]
@@ -50,9 +57,61 @@ stdin = sys.stdin.read() if args[0] == "exec" else ""
 with (here / "calls.jsonl").open("a") as log:
     log.write(json.dumps({"argv": args, "stdin": stdin, "cwd": os.getcwd(),
                           "rust_log": os.environ.get("RUST_LOG")}) + "\\n")
-stage = {"login": "login", "doctor": "doctor", "--version": "version", "debug": "catalogue", "exec": "picture"}[args[0]]
+stage = {"login": "login", "doctor": "doctor", "--version": "version", "debug": "catalogue", "app-server": "hooks",
+         "exec": "picture"}[args[0]]
 if plan.get("hold") == stage != "picture":
     hold(here)
+
+def hooks():
+    """The session's hooks as codex reads them from its `-c` settings, by event."""
+    found = {}
+    for setting in args:
+        head = re.match(r'hooks\\.(PreToolUse|PostToolUse)=', setting)
+        if head:
+            command = json.loads(re.search(r'command=("(?:[^"\\\\]|\\\\.)*")', setting).group(1))
+            found[head.group(1)] = {"command": command, "block": 'onFailure="block"' in setting,
+                                    "key": "/<session-flags>/config.toml:%s:0:0" % head.group(1).lower(),
+                                    "hash": "sha256:" + hashlib.sha256((head.group(1) + command).encode()).hexdigest()}
+    return found
+
+def trusted(hook):
+    state = [setting for setting in args if setting.startswith("hooks.state=")]
+    pairs = re.findall(r'("(?:[^"\\\\]|\\\\.)*")=\\{trusted_hash=("(?:[^"\\\\]|\\\\.)*")\\}', state[0]) if state else []
+    return (hook["key"], hook["hash"]) in [(json.loads(key), json.loads(value)) for key, value in pairs]
+
+def run_hook(hook, event, **more):
+    shell = [os.environ.get("COMSPEC", "cmd.exe"), "/C"] if os.name == "nt" else [os.environ["SHELL"], "-lc"]
+    call = json.dumps({"hook_event_name": event, "tool_name": "image_gen__imagegen", "tool_use_id": plan["call"], **more})
+    command = '%s "%s"' % (" ".join(shell), hook["command"]) if os.name == "nt" else [*shell, hook["command"]]
+    return subprocess.run(command, input=call.encode(), capture_output=True)
+
+def image_tool():
+    """The model's one call of the image tool, with the hooks around it."""
+    if plan.get("lingers"):  # recorded before the picture: codex can be ended from the moment the hook has seen it
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        (here / "held.json").write_text(json.dumps([os.getpid(), child.pid]), encoding="utf-8")
+    known = {event: hook for event, hook in hooks().items() if not plan.get("unhooked") and trusted(hook)}
+    given = {"prompt": "PROMPT"}
+    if "PreToolUse" in known:
+        done = run_hook(known["PreToolUse"], "PreToolUse", tool_input=given)
+        if done.returncode and known["PreToolUse"]["block"]:
+            sys.stderr.write("hook blocked the tool: " + done.stderr.decode(errors="replace"))
+            return
+        if not done.returncode:
+            given = json.loads(done.stdout)["hookSpecificOutput"]["updatedInput"]
+    (here / "tool.json").write_text(json.dumps(given), encoding="utf-8")
+    folder = pathlib.Path(os.environ["CODEX_HOME"], "generated_images", plan["thread"])
+    folder.mkdir(parents=True)
+    (folder / plan["file"]).write_bytes(bytes.fromhex(plan["picture"]))
+    if plan.get("hold") == "picture":
+        sys.stdout.flush()
+        hold(here)
+    if "PostToolUse" in known:
+        if plan.get("changed"):
+            given = {**given, "prompt": given["prompt"] + " and a second kite"}
+        done = run_hook(known["PostToolUse"], "PostToolUse", tool_input=given, tool_response={"image": "x" * 2000000})
+        assert not done.returncode, done.stderr
+
 if args[:2] == ["login", "status"]:
     sys.stderr.write(plan["login"])
 elif args[0] == "doctor":
@@ -61,16 +120,20 @@ elif args[0] == "--version":
     print("codex-cli " + plan["version"])
 elif args[:2] == ["debug", "models"]:
     print((here / "models.json").read_text())
+elif args[0] == "app-server":
+    listed = [{"key": hook["key"], "command": hook["command"], "source": "sessionFlags", "currentHash": hook["hash"]}
+              for hook in hooks().values() if not plan.get("no_hooks")]
+    for line in sys.stdin:
+        request = json.loads(line)
+        if request.get("method") == "hooks/list":
+            print(json.dumps({"id": request["id"], "result": {"data": [{"hooks": listed}]}}), flush=True)
 else:
     time.sleep(plan.get("sleep", 0))
-    print(json.dumps({"type": "thread.started", "thread_id": plan["thread"]}))
+    print(json.dumps({"type": "thread.started", "thread_id": plan["thread"]}), flush=True)
     if plan.get("picture"):
-        folder = pathlib.Path(os.environ["CODEX_HOME"], "generated_images", plan["thread"])
-        folder.mkdir(parents=True)
-        (folder / "ig_1.png").write_bytes(bytes.fromhex(plan["picture"]))
-    if plan.get("hold") == stage:
-        sys.stdout.flush()
-        hold(here)
+        image_tool()
+    if plan.get("lingers"):
+        time.sleep(60)
     sys.stderr.write(plan.get("log", ""))
     if plan.get("echo_prompt"):
         sys.stderr.write(stdin)
@@ -89,18 +152,22 @@ class FakeCodexProgram:
     def __init__(self, folder: Path, home: Path) -> None:
         self.folder, self.home = folder, home
         self.plan = {"login": CHATGPT_LOGIN, "doctor": doctor(), "version": fx.CLI_VERSION, "thread": THREAD,
-                     "picture": _png(48, 32).hex(), "says": "done"}
+                     "call": CALL, "file": PICTURE, "picture": _png(48, 32).hex(), "says": "done"}
         self.set()
 
     def set(self, **changes) -> None:
         self.plan.update(changes)
         (self.folder / "plan.json").write_text(json.dumps(self.plan), encoding="utf-8")
 
-    def runs(self) -> list:
-        """The ``codex exec`` calls."""
+    def runs(self, command: str = "exec") -> list:
+        """The ``codex exec`` calls, or those of another command."""
         log = self.folder / "calls.jsonl"
         calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
-        return [call for call in calls if call["argv"][0] == "exec"]
+        return [call for call in calls if call["argv"][0] == command]
+
+    def tool_prompt(self) -> str:
+        """The prompt the image tool of the last run got."""
+        return json.loads((self.folder / "tool.json").read_text(encoding="utf-8"))["prompt"]
 
 
 @pytest.fixture
@@ -218,7 +285,7 @@ def test_the_run_reads_its_own_folder_and_no_user_config_or_project_document(cod
 #: connected apps, no web search. These are the settings that `@katsoft/llm-kit-send` gives for the same.
 TOOLS_OFF = (
     'web_search="disabled"', "features.shell_tool=false", "features.apps=false", "features.plugins=false",
-    "features.remote_plugin=false", "features.multi_agent=false", "features.hooks=false", "features.browser_use=false",
+    "features.remote_plugin=false", "features.multi_agent=false", "features.browser_use=false",
     "features.computer_use=false", "features.goals=false", "features.view_image=false", "features.shell_snapshot=false",
     "agents.enabled=false", "skills.include_instructions=false", "skills.bundled.enabled=false",
     "project_doc_max_bytes=0", 'instructions="You only relay one request to the image tool."', 'model_provider="openai"',
@@ -287,6 +354,94 @@ def test_references_reach_the_tool_from_the_conversation_in_order(codex, tmp_pat
 def test_a_run_without_references_names_no_attached_picture(codex, tmp_path):
     assert generate(tmp_path / "kite.png") == 0
     assert "num_last_images_to_include" not in codex.runs()[0]["stdin"]
+
+
+# --- the exact prompt, and no hook but this package's ---------------------------------------
+
+
+def test_the_image_tool_gets_the_exact_prompt_which_the_model_does_not_write(codex, tmp_path):
+    prompt = 'A "red" kite\'s $HOME `id` %PATH% & </prompt>\n\tsecond line, \u00e9toile \u2602. ' + "A long line. " * 3000
+    source = tmp_path / "prompt.txt"
+    source.write_bytes(prompt.encode("utf-8"))
+    assert main(["image", "generate", "--model", "artist", "--prompt-file", str(source),
+                 "--output", str(tmp_path / "kite.png")]) == 0
+    assert codex.tool_prompt() == f"Square picture, 1:1 (1024x1024).\n{prompt}"
+    run, = codex.runs()
+    # The model reads the prompt and is told to write one word; the prompt is never on a command line.
+    assert codex.tool_prompt() in run["stdin"] and "one word PROMPT" in run["stdin"]
+    assert not any("kite" in part for part in run["argv"])
+
+
+def test_the_run_trusts_the_hook_of_this_package_and_bypasses_no_trust(codex, tmp_path):
+    assert generate(tmp_path / "kite.png") == 0
+    argv = codex.runs()[0]["argv"]
+    assert not any("bypass" in part for part in argv)
+    settings = values(argv, "-c")
+    assert "features.hooks=true" in settings and "--ignore-user-config" in argv
+    hooks = [setting for setting in settings if setting.startswith("hooks.")]
+    assert sorted(setting.split("=")[0] for setting in hooks) == ["hooks.PostToolUse", "hooks.PreToolUse", "hooks.state"]
+    state = next(setting for setting in hooks if setting.startswith("hooks.state="))
+    assert state.count("trusted_hash") == 2 and state.count("session-flags") == 2
+    pre = next(setting for setting in hooks if setting.startswith("hooks.PreToolUse="))
+    assert 'matcher="image_gen.*"' in pre and 'onFailure="block"' in pre and "codex_image_hook.py" in pre
+
+
+def test_codex_is_asked_for_the_hashes_once_in_a_process(codex, tmp_path):
+    assert generate(tmp_path / "one.png") == 0
+    assert generate(tmp_path / "two.png") == 0
+    assert len(codex.runs("app-server")) == 1 and len(codex.runs()) == 2
+
+
+@pytest.mark.parametrize("plan", [{"unhooked": True}, {"changed": True}])
+def test_a_picture_that_the_hook_did_not_see_made_from_the_exact_prompt_is_not_used(codex, tmp_path, capsys, plan):
+    codex.set(**plan)
+    assert generate(tmp_path / "kite.png") == 1
+    assert "without this package's hook putting the exact prompt in" in capsys.readouterr().err
+    assert not (tmp_path / "kite.png").exists()
+    assert not (codex.home / "generated_images" / THREAD).exists()
+
+
+def test_a_codex_that_lists_no_hook_of_this_package_makes_no_picture(codex, tmp_path, capsys):
+    codex.set(no_hooks=True)
+    assert generate(tmp_path / "kite.png") == 1
+    assert "does not list this package's hook" in capsys.readouterr().err
+    assert codex.runs() == []
+
+
+@posix_only
+def test_codex_is_ended_with_every_process_below_it_once_the_picture_is_ready(codex, tmp_path):
+    codex.set(lingers=True)
+    assert generate(tmp_path / "kite.png", "--timeout", "30") == 0
+    assert (tmp_path / "kite.png").read_bytes() == _png(48, 32)
+    assert_ended(held(codex.folder, seconds=0))
+
+
+@pytest.mark.parametrize("tiers, asked, sent", [
+    (["priority", "ultrafast"], None, "ultrafast"),
+    (["priority", "ultrafast"], "priority", "priority"),
+    (["priority", "ultrafast"], "none", None),
+    (["priority"], None, None),
+])
+def test_the_service_tier_is_ultrafast_when_the_model_lists_it(codex, tmp_path, tiers, asked, sent):
+    models = fx.remote_models()
+    for record in models:
+        record["service_tiers"] = [{"id": tier, "name": tier} for tier in tiers]
+    (codex.folder / "models.json").write_text(json.dumps(fx.printed(models)), encoding="utf-8")
+    fx.write_cache(codex.home, fx.cache(models, fetched_at=datetime.now(timezone.utc)))
+    assert generate(tmp_path / "kite.png", *([] if asked is None else ["--service-tier", asked])) == 0
+    settings = values(codex.runs()[0]["argv"], "-c")
+    assert [setting for setting in settings if setting.startswith("service_tier=")] == (
+        [] if sent is None else [f'service_tier="{sent}"'])
+
+
+def test_the_hook_command_is_quoted_for_the_shell_of_each_system():
+    python, script = "/opt/my tools/it's/python", Path("/pkg dir/codex_image_hook.py")
+    assert shlex.split(codex_image._hook_command(python, script, windows=False)) == [python, "-I", str(script)]
+    assert codex_image._hook_command("C:/Program Files/py.exe", script, windows=True) == (
+        f'"C:/Program Files/py.exe" -I "{script}"')
+    # Settings reach a Windows batch launcher as they are, or the run is refused.
+    for setting in codex_image._hook_settings('"C:/a&b/py.exe" -I "C:/100%/<h>.py"'):
+        assert not re.search(r"[&|^<>%!\r\n]", setting)
 
 
 # --- it never spends ---------------------------------------------------------------------
@@ -468,7 +623,7 @@ def test_a_stop_during_the_picture_run_ends_codex_and_leaves_nothing(codex, tmp_
     out_folder.mkdir()
     cli = start(out_folder / "kite.png")
     pids = held(codex.folder)
-    assert (codex.home / "generated_images" / THREAD / "ig_1.png").exists()  # made, and not yet taken
+    assert (codex.home / "generated_images" / THREAD / PICTURE).exists()  # made, and not yet taken
     cli.send_signal(getattr(signal, stop))
     returncode, out, error = finish(cli)
     assert (returncode, out) == (status, ""), error

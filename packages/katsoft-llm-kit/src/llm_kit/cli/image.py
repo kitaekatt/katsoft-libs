@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Callable
 
 from llm_kit.adapters.claude_runner import _end_processes_below
+from llm_kit.adapters.codex_image import SERVICE_TIER
 from llm_kit.adapters.harness_auth import probe_harness_auth
 from llm_kit.adapters.image_generation import ImageGenerationError, generate_image
 from llm_kit.registry import consent, cost
@@ -66,6 +67,8 @@ def _parser() -> argparse.ArgumentParser:
     generate.add_argument("--seed", type=int, help="HTTP endpoints only.")
     generate.add_argument("--reference", action="append", type=Path, default=[], metavar="FILE",
                           help="A reference picture; repeat it for more (codex entries only, at most 5).")
+    generate.add_argument("--service-tier", default=SERVICE_TIER,
+                          help="Codex entries only: the service tier, sent when the model lists it; 'none' sends none.")
     generate.add_argument("--timeout", type=float, default=600)
     return parser
 
@@ -108,7 +111,8 @@ def _generate(args: argparse.Namespace, before_write: Callable[[], None]) -> int
         prompt = args.prompt if args.prompt is not None else args.prompt_file.read_text(encoding="utf-8")
         result = generate_image(entry, prompt, args.output, width=args.width, height=args.height,
                                 seed=args.seed, timeout=args.timeout, references=args.reference,
-                                before_write=before_write)
+                                before_write=before_write,
+                                service_tier=None if args.service_tier == "none" else args.service_tier)
         print(json.dumps({"protocol": 1, "kind": "image", "status": "completed", "endpoint": entry.id,
                           "name": entry.name, "model": entry.model, **result, "seed": args.seed}, separators=(",", ":")))
         return 0

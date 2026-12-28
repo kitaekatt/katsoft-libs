@@ -1,9 +1,13 @@
 """One picture from ``codex exec``, on the login of the Codex CLI.
 
 Codex has an image tool of its own. This module asks a Codex model to call that
-tool once, then takes the picture from the folder where Codex keeps it
-(``$CODEX_HOME/generated_images/<thread id>/``). On a ChatGPT login the picture
-uses the subscription and has no API cost. The caller decides whether the login
+tool once and takes the picture from the folder where Codex keeps it
+(``$CODEX_HOME/generated_images/<thread id>/``). The model reads the whole prompt
+but writes one word as the tool's prompt: a hook of this package
+(:mod:`llm_kit.adapters.codex_image_hook`) puts the exact prompt in, and a
+picture is returned only when the hook saw the tool run with that prompt. The run
+is ended as soon as the picture is saved, because the model's last word adds
+nothing. On a ChatGPT login the picture uses the subscription and has no API cost. The caller decides whether the login
 may be used (:mod:`llm_kit.registry.cost`); ``llm-kit image generate`` does.
 
 What the image tool decides, not the request:
@@ -13,8 +17,8 @@ What the image tool decides, not the request:
 * It takes no seed and no quality setting.
 * It takes at most :data:`MOST_REFERENCES` reference pictures.
 
-The run reads no user configuration, no rules and no project document, and has
-no tool but the image tool: a prompt can hold a stranger's words, so neither the
+The run reads no user configuration, no rules and no project document, runs no
+hook of the user or of a project, and has no tool but the image tool: a prompt can hold a stranger's words, so neither the
 signed-in person's connected apps nor a web search is in its reach. The prompt
 goes in on stdin, never in the argv. The run is ephemeral: Codex saves no
 session of it.
@@ -36,12 +40,15 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any, NamedTuple, Optional, Sequence
 
 from llm_kit.adapters import codex_catalog, codex_command
+from llm_kit.adapters._cmd_shell import REFUSED_CHARACTERS
 from llm_kit.adapters.claude_runner import run_cli_streaming
 from llm_kit.adapters.codex_login import CODEX_LOGIN_ENV, codex_environment
 from llm_kit.completion.halt import AgentTimeoutError
@@ -52,6 +59,13 @@ from llm_kit.registry.model_family import resolve_in_snapshot
 MOST_REFERENCES = 5
 #: The first codex that was checked to hold the image tool's file reads to the run's permission profile.
 OLDEST = (0, 174, 0)
+#: The service tier of a picture run, when the model lists it.
+SERVICE_TIER = "ultrafast"
+#: The variable that names the run's hook folder to the hook script.
+_HOOK_FOLDER = "LLM_KIT_CODEX_HOOK_DIR"
+_HOOK_SCRIPT = Path(__file__).resolve().with_name("codex_image_hook.py")
+#: The trust of the package's hook, asked once for each program, Codex version, command and home in this process.
+_TRUSTS: dict[tuple, str] = {}
 
 #: Beside these, the run denies sub-agents (``native_subagents``).
 _CONFIG = (
@@ -61,7 +75,6 @@ _CONFIG = (
     "features.apps=false",
     "features.plugins=false",
     "features.remote_plugin=false",
-    "features.hooks=false",
     "features.browser_use=false",
     "features.computer_use=false",
     "features.goals=false",
@@ -120,52 +133,82 @@ class CodexPicture(NamedTuple):
 
 def make_picture(
     entry: EndpointEntry, prompt: str, *, width: int, height: int,
-    references: Sequence[Path], timeout: float, cwd: Path,
+    references: Sequence[Path], timeout: float, cwd: Path, service_tier: Optional[str] = SERVICE_TIER,
 ) -> CodexPicture:
     """Run ``codex exec`` once and return the picture that it made.
 
     The model catalogue is read in ``cwd``; the run works in a folder of its
-    own. ``references`` are absolute paths, sent in their order. Raises
+    own. ``references`` are absolute paths, sent in their order.
+    ``service_tier`` is sent when the model lists it; ``None`` sends none. Raises
     :class:`CodexImageError` when there is no picture (a decline, a spent quota,
-    a failed run, the time limit) or codex is older than :data:`OLDEST`,
+    a failed run, the time limit, a run the hook did not see with the exact
+    prompt) or codex is older than :data:`OLDEST`,
     ``ModelResolutionError`` when the entry's model or effort is not in the Codex
     catalogue, and ``CodexExecutableError`` for a wrong
     ``LLM_KIT_CODEX_EXECUTABLE``.
     """
     env = codex_environment(os.environ)
+    if os.name != "nt":
+        # codex gives a hook to the shell this names, as a login shell: the plain one, whatever the user's is.
+        env["SHELL"] = "/bin/sh"
     home = codex_catalog.codex_home(env)
     resolved = resolve_in_snapshot(
         codex_catalog.read_codex_catalog(cwd, env=env, runner=_checked_run), entry_id=entry.id,
         **({"model_family": entry.model_family} if entry.model_family else {"model": entry.model}),
     )
     effort = resolved.check_effort(entry.effort, subject=f"entry {entry.id!r}")
-    with tempfile.TemporaryDirectory(prefix="llm-kit-codex-") as made:
-        folder = Path(made).resolve()  # the real path, which is what the system's sandbox compares
+    offered = resolved.snapshot.get(resolved.model)
+    tiers = [tier.get("id") for tier in (offered.raw.get("service_tiers") or [])] if offered else []
+    with tempfile.TemporaryDirectory(prefix="llm-kit-codex-") as scratch:
+        folder = Path(scratch).resolve()  # the real path, which is what the system's sandbox compares
         work = folder / "cwd"
         work.mkdir()
         attached = [shutil.copyfile(path, folder / f"picture-{number}{path.suffix.lower()}")
                     for number, path in enumerate(references, 1)]
         readable = f'{{":minimal"="read", {json.dumps(str(folder), ensure_ascii=False)}="read"}}'
+        hook = folder / "hook"
+        hook.mkdir()
+        exact = _tool_prompt(prompt, width, height)
+        (hook / "prompt.txt").write_bytes(exact.encode("utf-8"))
+        command = _hook_command()
+        trust = _hook_trust(home, resolved.snapshot.client_version, work, env, command, timeout)
+        tier = (f"service_tier={_toml(service_tier)}",) if service_tier in tiers else ()
         argv = codex_command.build_codex_exec_argv(
             root=work, model=resolved.model, effort=effort, sandbox=None, network=False, ignore_user_config=True,
             ignore_rules=True, native_subagents="deny", json_events=True, codex_config={"approval_policy": "never"},
-            extra_config=(*_CONFIG, f"permissions.llm_kit.filesystem={readable}"), image_paths=attached, ephemeral=True,
+            extra_config=(*_CONFIG, f"permissions.llm_kit.filesystem={readable}", *_hook_settings(command), trust, *tier),
+            image_paths=attached, ephemeral=True,
         )
         lines: list[str] = []
+
+        def ready() -> bool:
+            # codex saves the picture before the tool ends; where it could not save, the run goes on to say so.
+            proof = _proof(hook)
+            return proof == "changed" or (
+                proof is not None and _picture_of(_thread_folder(_events("".join(lines)), home), proof) is not None)
+
         try:
             try:
                 _, stderr, returncode = run_cli_streaming(
-                    argv, _request(prompt, width, height, len(attached)), work, log_prefix="[codex image]",
+                    argv, _request(exact, len(attached)), work, log_prefix="[codex image]",
                     timeout_s=timeout, label="codex exec", hard_stop_markers=(), stdout_lines=lines,
-                    env={**env, "RUST_LOG": _TOOL_LOG},
+                    env={**env, "RUST_LOG": _TOOL_LOG, _HOOK_FOLDER: str(hook)}, stop_when=ready,
                 )
             except AgentTimeoutError as exc:
                 raise CodexImageError(f"codex made no picture within {timeout:g} seconds") from exc
             events = _events("".join(lines))
-            data = _first_picture(_thread_folder(events, home))
+            proof = _proof(hook)
+            thread = _thread_folder(events, home)
+            picture = None if proof in (None, "changed") else _picture_of(thread, proof)
+            # Without the hook's word no picture is returned: the tool may have drawn the placeholder.
+            unproven = picture is None and (proof == "changed" or (proof is None and bool(_pictures(thread))))
+            data = None if picture is None else picture.read_bytes()
         finally:
             # The caller writes the one copy that stays; a run that was stopped keeps none.
             _remove(_thread_folder(_events("".join(lines)), home))
+    if unproven:
+        raise CodexImageError("codex ran the image tool without this package's hook putting the exact prompt in, "
+                              "so its picture is not used")
     if data is None:
         raise _failure(prompt, events, stderr, returncode, home)
     return CodexPicture(data, resolved.model)
@@ -185,10 +228,19 @@ def _checked_run(argv: list[str], request: str, cwd: Path, **kwargs: Any) -> tup
     return stdout, stderr, returncode
 
 
-def _request(prompt: str, width: int, height: int, references: int) -> str:
-    """The words for the Codex model. The image model sees only what is in ``<prompt>`` and the pictures."""
+def _tool_prompt(prompt: str, width: int, height: int) -> str:
+    """The prompt the image tool gets: the wanted shape, then the caller's own words."""
     divisor = math.gcd(width, height)
     shape = "Square" if width == height else "Tall portrait" if width < height else "Wide landscape"
+    return f"{shape} picture, {width // divisor}:{height // divisor} ({width}x{height}).\n{prompt}"
+
+
+def _request(prompt: str, references: int) -> str:
+    """The words for the Codex model.
+
+    It reads the prompt and the pictures, so it calls the tool as it should, but
+    writes one word as the tool's prompt: the hook puts the exact prompt there.
+    """
     # The attached pictures are in the conversation, so the tool needs no file: its reads are limited, and where codex's
     # sandbox cannot start it can read none.
     attached = (
@@ -196,10 +248,90 @@ def _request(prompt: str, width: int, height: int, references: int) -> str:
         f"(num_last_images_to_include {references}, no file paths)," if references else ""
     )
     return (
-        f"Call the image generation tool once{attached} and this exact prompt, word for word. "
-        'Then answer "done". If the tool gives an error, answer with the exact words of the error.\n'
-        f"<prompt>{shape} picture, {width // divisor}:{height // divisor} ({width}x{height}).\n{prompt}</prompt>"
+        f"Call the image generation tool once{attached}. The prompt is the text between the prompt tags. Do not write it "
+        "again: give the one word PROMPT as the tool's prompt, and the application puts that exact text in its place "
+        'before the tool runs. Then answer "done". If the tool gives an error, answer with the exact words of the '
+        f"error.\n<prompt>{prompt}</prompt>"
     )
+
+
+def _toml(text: str) -> str:
+    """``text`` as a TOML basic string with no character that a Windows batch launcher refuses."""
+    quoted = json.dumps(text)
+    for character in REFUSED_CHARACTERS:
+        quoted = quoted.replace(character, f"\\u{ord(character):04x}")
+    return quoted
+
+
+def _hook_command(python: str = sys.executable, script: Path = _HOOK_SCRIPT, windows: bool = os.name == "nt") -> str:
+    """The hook's command as codex gives it to a shell (``sh -lc``, on Windows ``cmd /C``).
+
+    It is the same for every run, so codex's hash of the hook is asked once; the
+    run's folder goes in the environment.
+    """
+    if windows:
+        return f'"{python}" -I "{script}"'
+    return f"{shlex.quote(python)} -I {shlex.quote(str(script))}"
+
+
+def _hook_settings(command: str) -> tuple[str, ...]:
+    """The settings that add the hook around the image tool. A hook that fails before the call blocks the call."""
+    def hook(more: str) -> str:
+        return f'[{{matcher="image_gen.*",hooks=[{{type="command",command={_toml(command)},timeout=60{more}}}]}}]'
+
+    return ("features.hooks=true", f"hooks.PreToolUse={hook(',onFailure=' + json.dumps('block'))}",
+            f"hooks.PostToolUse={hook('')}")
+
+
+def _hook_trust(home: Path, version: str, cwd: Path, env: dict[str, str], command: str, timeout: float) -> str:
+    """The ``-c`` setting that trusts this package's hook and no other, from the hashes codex itself lists.
+
+    ``codex app-server`` (``hooks/list``) starts no thread, so no hook, model or
+    tool runs.
+    """
+    prefix = [str(part) for part in codex_command.resolve_codex_cli(env)]
+    key = (tuple(prefix), version, command, str(home))
+    if key in _TRUSTS:
+        return _TRUSTS[key]
+    argv = [*prefix, "app-server"]
+    for setting in (*_hook_settings(command), 'model_provider="openai"', "features.plugins=false",
+                    "features.remote_plugin=false", "features.apps=false"):
+        argv += ["-c", setting]
+    requests = [{"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "llm-kit", "version": "1"}}},
+                {"method": "initialized"}, {"id": 2, "method": "hooks/list", "params": {"cwds": [str(cwd)]}}]
+    lines: list[str] = []
+
+    def answered() -> Optional[dict[str, Any]]:
+        return next((event for event in _events("".join(lines)) if event.get("id") == 2 and "method" not in event), None)
+
+    try:
+        _, stderr, returncode = run_cli_streaming(
+            argv, "".join(json.dumps(request) + "\n" for request in requests), cwd, log_prefix="[codex image]",
+            timeout_s=timeout, label="codex app-server", hard_stop_markers=(), env=env, stdout_lines=lines,
+            keep_stdin=True, stop_when=lambda: answered() is not None,
+        )
+    except AgentTimeoutError as exc:
+        raise CodexImageError(f"codex listed no hooks within {timeout:g} seconds") from exc
+    answer = answered()
+    if answer is None or "error" in answer:
+        words = answer["error"].get("message") if answer else " ".join(stderr.split())[-300:]
+        raise CodexImageError(f"codex app-server did not list its hooks (exit {returncode}): {words}")
+    ours = [hook for folder in answer["result"]["data"] for hook in folder["hooks"]
+            if hook.get("source") == "sessionFlags" and hook.get("command") == command]
+    if len(ours) != 2:
+        raise CodexImageError(
+            "codex does not list this package's hook (a managed requirement may forbid hooks), so no picture can be made")
+    trust = ",".join(f"{_toml(hook['key'])}={{trusted_hash={_toml(hook['currentHash'])}}}" for hook in ours)
+    _TRUSTS[key] = f"hooks.state={{{trust}}}"
+    return _TRUSTS[key]
+
+
+def _proof(folder: Path) -> Optional[str]:
+    """What the hook saw after the tool: the call that ran with the exact prompt, ``changed`` for another, or None."""
+    if (folder / "changed.json").exists():
+        return "changed"
+    exact = folder / "exact.json"
+    return json.loads(exact.read_text(encoding="utf-8"))["call"] if exact.exists() else None
 
 
 def _events(stdout: str) -> list[dict[str, Any]]:
@@ -227,12 +359,17 @@ def _thread_folder(events: list[dict[str, Any]], home: Path) -> Optional[Path]:
     return home / "generated_images" / thread
 
 
-def _first_picture(folder: Optional[Path]) -> Optional[bytes]:
-    """The run's first picture."""
+def _pictures(folder: Optional[Path]) -> list[Path]:
+    """The pictures of a run's folder."""
     if folder is None or not folder.is_dir():
-        return None
-    pictures = sorted(path for path in folder.iterdir() if path.suffix.lower() in _PICTURE_SUFFIXES)
-    return pictures[0].read_bytes() if pictures else None
+        return []
+    return sorted(path for path in folder.iterdir() if path.suffix.lower() in _PICTURE_SUFFIXES)
+
+
+def _picture_of(folder: Optional[Path], call: str) -> Optional[Path]:
+    """The picture of one image tool call, which codex names by the call's id with other marks as ``_``."""
+    stem = re.sub(r"[^A-Za-z0-9_-]", "_", call) or "generated_image"
+    return next((path for path in _pictures(folder) if path.stem == stem), None)
 
 
 def _remove(folder: Optional[Path]) -> None:
@@ -335,4 +472,4 @@ def _failure(prompt: str, events: list[dict[str, Any]], log: str, returncode: in
     return CodexImageError(f"codex made no picture (exit {returncode}): {reason}")
 
 
-__all__ = ["MOST_REFERENCES", "CodexImageError", "CodexPicture", "make_picture"]
+__all__ = ["MOST_REFERENCES", "SERVICE_TIER", "CodexImageError", "CodexPicture", "make_picture"]

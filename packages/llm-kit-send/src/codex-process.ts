@@ -2,7 +2,7 @@
 // ended. A tree is ended on an abort and when this process exits; no signal handler is installed here.
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { accessSync, constants, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 
 /** The codex that the ChatGPT app of a Mac brings. */
@@ -195,6 +195,8 @@ export interface Ended {
  * Runs `program` with `input` on stdin until it has ended, and appends its stdout to `stdout` as it comes, and all of
  * its stderr to `log` when one is given. An abort
  * ends its whole process tree at once; the promise still resolves only when the program has ended.
+ * With `answered`, stdin stays open: after each piece of stdout it gets all of it and a way to write more, and stdin
+ * ends when it returns true.
  */
 export function run(program: Program, args: readonly string[], options: {
   readonly cwd: string;
@@ -203,8 +205,9 @@ export function run(program: Program, args: readonly string[], options: {
   readonly stdout: string[];
   readonly log?: string[];
   readonly input?: string;
+  readonly answered?: (stdout: readonly string[], send: (more: string) => void) => boolean;
 }): Promise<Ended> {
-  const { cwd, env, signal, stdout, log, input = "" } = options;
+  const { cwd, env, signal, stdout, log, input = "", answered } = options;
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
     const child = spawn(program.file, [...program.args, ...args], { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
@@ -217,30 +220,52 @@ export function run(program: Program, args: readonly string[], options: {
       signal.removeEventListener("abort", stop);
       live.delete(child);
     };
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout.push(chunk); });
+    let open = answered !== undefined;
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      stdout.push(chunk);
+      if (open && answered!(stdout, (more) => child.stdin.write(more))) {
+        open = false;
+        child.stdin.end();
+      }
+    });
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-600); log?.push(chunk); });
     // Codex can end before it has read its input: its exit code and its words tell why.
     child.stdin.on("error", () => {});
     child.on("error", (error) => { done(); reject(error); });
     child.on("close", (code) => { done(); resolve({ code, stderr }); });
-    child.stdin.end(input);
+    if (answered) child.stdin.write(input);
+    else child.stdin.end(input);
   });
 }
+
+/** A name for one program as it is on disk now: an update in place gives another. */
+export function programKey(program: Program): string {
+  const target = statSync(realpathSync(program.args[0] ?? program.file));
+  return JSON.stringify([program.file, ...program.args, target.size, target.mtimeMs]);
+}
+
+/** The programs that have passed the version check in this process. */
+const passed = new Set<string>();
 
 /** The first codex this package was checked with to hold its image tool's file reads to the run's permission profile. */
 const OLDEST = "0.174.0";
 
 /**
  * Why this codex cannot be used, or null. An older one may ignore the profile of a run and read any file a prompt names,
- * so it is not run.
+ * so it is not run. A program that passed is not asked again in this process.
  */
 export async function checkVersion(program: Program, cwd: string, env: NodeJS.ProcessEnv, stop: AbortSignal): Promise<string | null> {
+  const key = programKey(program);
+  if (passed.has(key)) return null;
   const stdout: string[] = [];
   const asked = await run(program, ["--version"], { cwd, env, signal: stop, stdout });
   stop.throwIfAborted();
   const words = stdout.join("").trim().slice(-100);
   const version = /\d+\.\d+\.\d+/.exec(words)?.[0];
-  if (asked.code === 0 && version && version.localeCompare(OLDEST, "en", { numeric: true }) >= 0) return null;
+  if (asked.code === 0 && version && version.localeCompare(OLDEST, "en", { numeric: true }) >= 0) {
+    passed.add(key);
+    return null;
+  }
   return `codex --version said "${words}". This package needs codex ${OLDEST} or newer, because an older one may read any `
     + "file of this user when a prompt names it: update codex (npm install -g @openai/codex@latest).";
 }

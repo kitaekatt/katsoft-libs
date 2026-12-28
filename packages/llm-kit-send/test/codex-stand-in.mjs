@@ -1,7 +1,9 @@
 // A stand-in codex program for the tests: no network, no login, no real picture. It is installed into a temporary
 // folder the way this system installs codex, and it speaks the parts of `codex` the package uses (`--version`, `login
-// status` and `exec --json`). What it does is in its CODEX_HOME: version.txt, login.txt and mode.txt. It writes what it was given to
-// calls/<thread id>.json, and calls/<thread id>.end when it ends by itself.
+// status`, `app-server` with model/list and hooks/list, and `exec --json`). Its image tool runs the hooks of its command
+// line as codex does: only a hook whose hash the command line trusts, through the system's shell. What it does is in its
+// CODEX_HOME: version.txt, login.txt, models.json and mode.txt. It writes what it was given to calls/<thread id>.json,
+// and calls/<thread id>.end when it ends by itself; asks.jsonl and versions.txt have the other starts.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -11,15 +13,64 @@ export const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAA
 /** A thread folder that is not of any run: it must stay. */
 export const OTHER_THREAD = "00000000-0000-7000-8000-000000000000";
 
+/** One model as \`model/list\` gives it. */
+export const offered = (model, more = {}) => ({ id: model, model, hidden: false, upgrade: null, isDefault: false,
+  serviceTiers: [{ id: "priority" }], ...more });
+const FAST = { serviceTiers: [{ id: "priority" }, { id: "ultrafast" }] };
+/** The models of a home with no models.json: the newest sol is not the first, and newer ones are not offered. */
+export const MODELS = [
+  offered("gpt-9.1-astra", { isDefault: true }), offered("gpt-9-sol", FAST), offered("gpt-9.10-sol", FAST),
+  offered("gpt-9.2-sol", FAST), offered("gpt-9.11-sol", { hidden: true, ...FAST }),
+  offered("gpt-9.12-sol", { upgrade: "gpt-9.10-sol", ...FAST }), offered("gpt-9-luna"),
+];
+
 const PROGRAM = `#!/usr/bin/env node
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { createInterface } from "node:readline";
 import { join } from "node:path";
 const args = process.argv.slice(2), home = process.env.CODEX_HOME;
 mkdirSync(join(home, "calls"), { recursive: true });
 const read = (name, fallback) => existsSync(join(home, name)) ? readFileSync(join(home, name), "utf8") : fallback;
+// The hooks of the command line, as codex names and hashes them, and the trust it was given for them.
+const settings = args.flatMap((arg, i) => arg === "-c" ? [args[i + 1]] : []);
+const hooks = [["PreToolUse", "pre_tool_use"], ["PostToolUse", "post_tool_use"]].flatMap(([event, label]) => {
+  const setting = settings.find((entry) => entry.startsWith("hooks." + event + "="));
+  if (!setting) return [];
+  const command = JSON.parse(/command=("(?:[^"\\\\]|\\\\.)*")/.exec(setting)[1]);
+  return [{ event, key: "/<session-flags>/config.toml:" + label + ":0:0", command, source: "sessionFlags",
+    block: setting.includes('onFailure="block"'), currentHash: "sha256:" + createHash("sha256").update(setting).digest("hex") }];
+});
+const state = settings.find((entry) => entry.startsWith("hooks.state=")) ?? "";
+const trusted = (hook) => state.includes(JSON.stringify(hook.key) + "={trusted_hash=" + JSON.stringify(hook.currentHash) + "}");
+if (args[0] === "app-server") {
+  appendFileSync(join(home, "asks.jsonl"), JSON.stringify({ args, pid: process.pid, cwd: process.cwd() }) + "\\n");
+  const reply = (id, result) => process.stdout.write(JSON.stringify({ id, result }) + "\\n");
+  const models = JSON.parse(read("models.json", ${JSON.stringify(JSON.stringify(MODELS))}));
+  // Two models to a page, so the next page must be asked for.
+  createInterface({ input: process.stdin }).on("line", (line) => {
+    const asked = JSON.parse(line);
+    if (read("app-server.txt", "") === "broken") {
+      process.stderr.write("Error: the catalogue is broken\\n");
+      process.exit(1);
+    }
+    if (asked.method === "initialize") reply(asked.id, { userAgent: "stand-in" });
+    if (asked.method === "model/list") {
+      const from = Number(asked.params.cursor ?? 0);
+      reply(asked.id, { data: models.slice(from, from + 2), nextCursor: from + 2 < models.length ? String(from + 2) : null });
+    }
+    if (asked.method === "hooks/list") {
+      const own = { key: join(home, "hooks.json") + ":pre_tool_use:0:0", command: "user-hook", source: "user", currentHash: "sha256:00" };
+      const listed = read("app-server.txt", "") === "no-hooks" ? [] : hooks;
+      reply(asked.id, { data: [{ cwd: asked.params.cwds[0], hooks: [own, ...listed] }] });
+    }
+  });
+  await new Promise((done) => process.stdin.on("end", done));
+  process.exit(0);
+}
 if (args[0] === "--version") {
+  appendFileSync(join(home, "versions.txt"), "asked\\n");
   process.stdout.write(read("version.txt", "codex-cli 0.174.0") + "\\n");
   process.exit(0);
 }
@@ -65,11 +116,41 @@ const forged = (status, body) => {
   answer("undefined");
 };
 const DECLINE = { code: "moderation_blocked", message: "Your request was rejected by the safety system. safety_violations=[sexual].", type: "image_generation_user_error" };
-const draw = () => {
+const draw = (id = "exec-" + randomUUID()) => {
   const folder = join(home, "generated_images", thread);
   mkdirSync(folder, { recursive: true });
   const picture = existsSync(join(home, "picture.png")) ? readFileSync(join(home, "picture.png")) : Buffer.from("${PNG.toString("base64")}", "base64");
-  writeFileSync(join(folder, "exec-" + randomUUID() + ".png"), picture);
+  writeFileSync(join(folder, id.replace(/[^A-Za-z0-9_-]/g, "_") + ".png"), picture);
+};
+// One hook, if it is trusted: its command goes to the system's shell with the call on stdin.
+const runHook = async (event, call) => {
+  const hook = hooks.find((entry) => entry.event === event);
+  if (!hook || !trusted(hook) || !settings.includes("features.hooks=true")) return null;
+  const child = process.platform === "win32"
+    ? spawn(process.env.COMSPEC ?? "cmd.exe", ["/d", "/s", "/c", '"' + hook.command + '"'], { windowsVerbatimArguments: true })
+    : spawn("/bin/sh", ["-c", hook.command]);
+  let stdout = "", stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+  child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+  child.stdin.end(JSON.stringify({ hook_event_name: event, ...call }));
+  const status = await new Promise((done) => child.on("close", done));
+  return { block: hook.block, status, stdout, stderr };
+};
+// The image tool: the model writes one word as the prompt, as it was told. "deaf" codex drops what the first hook says,
+// "unhooked" runs no hook.
+const tool = async () => {
+  const id = "exec-" + randomUUID() + ":0";
+  let input = { prompt: "PROMPT", ...(images.length ? { num_last_images_to_include: images.length } : {}) };
+  const before = mode === "unhooked" ? null : await runHook("PreToolUse", { tool_input: input, tool_use_id: id });
+  if (before?.status !== 0 && before?.block) {
+    logged("PreToolUse hook blocked the tool call: " + before.stderr.split("\\n")[0]);
+    return answer("undefined");
+  }
+  if (before?.status === 0 && mode !== "deaf") input = JSON.parse(before.stdout).hookSpecificOutput.updatedInput;
+  record({ tool: input });
+  draw(id);
+  // A real answer holds the whole picture.
+  if (mode !== "unhooked") await runHook("PostToolUse", { tool_input: input, tool_use_id: id, tool_response: "x".repeat(2_000_000) });
 };
 record();
 say({ type: "thread.started", thread_id: thread });
@@ -85,7 +166,15 @@ if (mode === "hang") {
   setInterval(() => {}, 1000);
 } else {
   if (mode === "slow") await new Promise((done) => setTimeout(done, 300));
-  if (mode === "picture" || mode === "slow" || mode === "bad-thread") { draw(); answer("done"); }
+  if (["picture", "slow", "bad-thread", "deaf", "unhooked"].includes(mode)) { await tool(); answer("done"); }
+  // Codex goes on after its picture, for the model's last word, with a process of its own.
+  else if (mode === "lingers") {
+    // The process is there and recorded before the picture: codex can be ended from the moment the hook has seen it.
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: ["ignore", "inherit", "inherit"] });
+    call.childPid = child.pid;
+    await tool();
+    await new Promise(() => setInterval(() => {}, 1000));
+  }
   else if (mode === "nothing") answer("done");
   else if (mode === "declined") toolError("400 Bad Request", DECLINE);
   // Longer than the end of stderr that is kept for a crash.
@@ -137,6 +226,8 @@ export function machine(t) {
   return { root, bin, temp, env, executable, home, addHome: (name) => codexHome(join(root, name)) };
 }
 
+const lines = (file) => existsSync(file) ? readFileSync(file, "utf8").trim().split("\n") : [];
+
 /** One CODEX_HOME of the stand-in. */
 function codexHome(path) {
   for (const dir of ["calls", join("generated_images", OTHER_THREAD)]) mkdirSync(join(path, dir), { recursive: true });
@@ -149,6 +240,10 @@ function codexHome(path) {
     threads: () => readdirSync(join(path, "generated_images")),
     logins: () => existsSync(join(path, "logins.txt")) ? readFileSync(join(path, "logins.txt"), "utf8").trim().split("\n") : [],
     mode: (mode) => writeFileSync(join(path, "mode.txt"), mode),
+    models: (models) => writeFileSync(join(path, "models.json"), JSON.stringify(models)),
+    appServer: (words) => writeFileSync(join(path, "app-server.txt"), words),
+    asks: () => lines(join(path, "asks.jsonl")).map((line) => JSON.parse(line)),
+    versions: () => lines(join(path, "versions.txt")).length,
     login: (words) => writeFileSync(join(path, "login.txt"), words),
     version: (words) => writeFileSync(join(path, "version.txt"), words),
     picture: (bytes) => writeFileSync(join(path, "picture.png"), bytes),

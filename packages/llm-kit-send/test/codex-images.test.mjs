@@ -51,11 +51,13 @@ test("codex runs in an empty folder of its own, with no tools, user files or sav
   for (const flag of ["--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check"]) assert.ok(call.args.includes(flag), flag);
   for (const setting of ['approval_policy="never"', 'model_provider="openai"', 'model_reasoning_effort="low"', 'web_search="disabled"',
     "features.shell_tool=false", "features.apps=false", "features.plugins=false", "features.remote_plugin=false", "features.multi_agent=false",
-    "features.hooks=false", "features.browser_use=false", "features.computer_use=false", "features.view_image=false", "features.shell_snapshot=false", "agents.enabled=false",
+    "features.hooks=true", "features.browser_use=false", "features.computer_use=false", "features.view_image=false", "features.shell_snapshot=false", "agents.enabled=false",
     "skills.include_instructions=false", "skills.bundled.enabled=false", "project_doc_max_bytes=0"]) {
     assert.ok(settings.includes(setting), setting);
   }
-  assert.ok(!call.args.includes("-m"), "codex picks its own model");
+  // The newest sol that codex offers (not the first listed, nor a hidden or retiring one), in its ultrafast tier.
+  assert.deepEqual(values(call.args, "-m"), ["gpt-9.10-sol"]);
+  assert.ok(settings.includes('service_tier="ultrafast"'), settings.join(" "));
   // Codex takes every word after -i up to the next option as a picture, so the picture options come before another option.
   const last = call.args.lastIndexOf("-i");
   assert.match(call.args[last + 2], /^--/);

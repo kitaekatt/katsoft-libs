@@ -257,6 +257,22 @@ The pictures go to the image tool from the run's conversation, so it needs no fi
 `llm_kit.adapters.image_generation.generate_image()`; it checks no cost.
 A picture run is ephemeral: Codex saves no session of it.
 
+The run asks for the `ultrafast` service tier of the entry's model, and sends it only when the model
+lists it. `--service-tier` (from Python, `service_tier=`) names another; `none` (`None`) sends none.
+A faster tier can use more of the subscription's limit.
+
+### The exact prompt
+
+The model reads the whole prompt and the pictures, and writes one word in the prompt's place. A Codex
+`PreToolUse` hook of this package then gives the image tool the exact prompt. When the tool has saved
+its picture, a `PostToolUse` hook says which prompt it had, and Codex is ended at once.
+
+A picture is written only when the hook saw the tool run with the exact prompt; otherwise the command
+fails, and never keeps a picture made from the one word. The package trusts its own hook for its own
+run, by the hash that `codex app-server` reports for it. It bypasses no trust and writes nothing to the
+Codex configuration. Codex starts the hook in a login shell (`/bin/sh -l`, `cmd` on Windows), with the
+Python that runs llm-kit; a profile that prints on stdout there fails the run.
+
 An image entry is never used for text: completions and pipelines refuse it, `models describe` reports
 it as `unroutable`, and it is never a review seat.
 
@@ -269,8 +285,13 @@ name (your users' pictures, another run's folder, a picture in the Codex home) i
 makes no picture. Text runs of the Codex backend are not changed.
 
 A picture run also has no tool but the image tool: no shell, web search, connected apps, plugins,
-sub-agents, hooks, browser, computer use, goals or skills. It reads no user configuration, rules or
-project document, so neither your connected apps nor a web search is in reach of a prompt.
+sub-agents, browser, computer use, goals or skills. It reads no user configuration, rules or
+project document, so neither your connected apps nor a web search is in reach of a prompt. No hook of
+the Codex home or of a project runs; hooks that an administrator manages run as they always do, and a
+managed requirement that forbids this package's hook means no picture.
+
+Codex always loads the global `AGENTS.md` of its home, and no setting turns that off; a server home
+with only a login has none.
 
 - **Version:** a codex older than 0.174.0 is not run for pictures.
 - **Checked:** codex 0.174.0 on macOS. Linux and Windows were not run.
