@@ -6,7 +6,7 @@ login is made up, the model catalogue is a fixture and the proxy settings let no
 HTTPS request out. CI runs it on Linux, Windows and in a container, beside
 ``test/real-codex.test.mjs`` of ``@katsoft/llm-kit-send``.
 
-Run: ``LLM_KIT_REAL_CODEX=codex uv run --extra dev pytest -n 0 tests/llm-kit/test_codex_image_real.py``.
+Run: ``LLM_KIT_REAL_CODEX=codex uv run --extra dev pytest tests/llm-kit/test_codex_image_real.py``.
 """
 from __future__ import annotations
 

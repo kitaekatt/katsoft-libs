@@ -115,7 +115,7 @@ jobs:
       - name: Run the picture hook of katsoft-llm-kit with the real codex
         if: ${{ !cancelled() }}
         working-directory: .
-        run: uv run --extra dev pytest -q -n 0 tests/llm-kit/test_codex_image_real.py
+        run: uv run --extra dev pytest -q tests/llm-kit/test_codex_image_real.py
         env:
           LLM_KIT_REAL_CODEX: codex
   llm-kit-passes:

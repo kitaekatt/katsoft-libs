@@ -26,7 +26,7 @@ export const MODELS = [
 
 const PROGRAM = `#!/usr/bin/env node
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
@@ -122,21 +122,32 @@ const draw = (id = "exec-" + randomUUID()) => {
   const picture = existsSync(join(home, "picture.png")) ? readFileSync(join(home, "picture.png")) : Buffer.from("${PNG.toString("base64")}", "base64");
   writeFileSync(join(folder, id.replace(/[^A-Za-z0-9_-]/g, "_") + ".png"), picture);
 };
+// Codex 0.174.0 looks for PowerShell in these places, in this order, and needs no PATH for the last one.
+const powershell = () => {
+  const onPath = (name) => (process.env.PATH ?? "").split(";").filter(Boolean).map((folder) => join(folder, name)).find(existsSync);
+  return onPath("pwsh.exe") ?? ["C:/Program Files/PowerShell/7/pwsh.exe"].find(existsSync)
+    ?? onPath("powershell.exe") ?? "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";
+};
 // One hook, if it is trusted: its command goes to the system's shell with the call on stdin.
 const runHook = async (event, call) => {
   const hook = hooks.find((entry) => entry.event === event);
   if (!hook || !trusted(hook) || !settings.includes("features.hooks=true")) return null;
   // As codex 0.174.0 does: PowerShell on Windows, which gets these lines after the command; a shell's -c elsewhere.
-  const shell = process.platform === "win32" && spawnSync("where", ["pwsh"]).status === 0 ? "pwsh" : "powershell";
   const child = process.platform === "win32"
-    ? spawn(shell, ["-NoProfile", "-Command",
+    ? spawn(powershell(), ["-NoProfile", "-Command",
       hook.command + "\\nif ($?) { exit 0 }\\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\\nexit 1"])
     : spawn("/bin/sh", ["-c", hook.command]);
   let stdout = "", stderr = "";
   child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
   child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
   child.stdin.end(JSON.stringify({ hook_event_name: event, ...call }));
-  const status = await new Promise((done) => child.on("close", done));
+  const status = await new Promise((done) => {
+    child.on("error", (error) => {
+      process.stderr.write("stand-in: the hook's shell did not start: " + error.code + " " + error.path + "\\n");
+      process.exit(1);
+    });
+    child.on("close", done);
+  });
   return { block: hook.block, status, stdout, stderr };
 };
 // The image tool: the model writes one word as the prompt, as it was told. "deaf" codex drops what the first hook says,
